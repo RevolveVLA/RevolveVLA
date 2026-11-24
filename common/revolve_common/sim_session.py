@@ -141,8 +141,10 @@ class SimSession:
                 "--domain-id", str(self.domain_id), *(["--gui"] if self.gui else [])]
 
     def start(self) -> None:
-        """Launch the sim (the log is appended: a relaunch keeps the earlier launches). Does not wait for ready."""
+        """Launch the sim (the log is appended: a relaunch keeps the earlier launches). Does not wait for ready. `out`
+        is made here, as this user: the sim and the client both mount it, and a mount docker sets up first is root's."""
         self.close()
+        self.out.mkdir(parents=True, exist_ok=True)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log, "a") as f:
             f.write(f"--- {time.strftime('%F %T')} {' '.join(self.argv())}\n")

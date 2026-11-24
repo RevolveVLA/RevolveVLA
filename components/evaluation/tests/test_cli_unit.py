@@ -112,7 +112,7 @@ def test_unknown_set_and_missing_ckpt_are_errors(tmp_path, capsys):
     assert evaluate(tmp_path, "--set", "nope") == 1 and "unknown set ['nope']" in capsys.readouterr().err
     assert evaluate(tmp_path, "rollout", spec={k: v for k, v in SPEC.items() if k != "ckpt"}) == 1
     assert "needs a `ckpt:`" in capsys.readouterr().err
-    assert evaluate(tmp_path, spec=SPEC | {"judge": {"criterion": "nope"}}) == 1
+    assert evaluate(tmp_path, spec=SPEC | {"judge": {"criterion": "nope"}}) == 2                  # an invalid spec
     assert "no judge plugin 'nope'" in capsys.readouterr().err
 
 

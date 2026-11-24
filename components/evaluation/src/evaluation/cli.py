@@ -2,8 +2,9 @@
 
 Resolves only the plugins the requested stages need; `--dry-run` resolves none (it prints the plan from the spec).
 Extra plugin modules are found through $EVAL_PLUGIN_PATH (datagen's, which the sets use, through $DATAGEN_PLUGIN_PATH;
-os.pathsep separated). `--workers` / `--gui` override the spec's `run:` block. Exit code: 0 ok, 1 failed check or error, 2 invalid spec, 128 + n when stopped by signal n
-(results saved: rerun the same command to resume; the run's sim containers are removed). Never imports ROS / docker SDKs: the plugins do, lazily."""
+os.pathsep separated). `--workers` / `--gui` override the spec's `run:` block. Exit code: 0 ok, 1 failed check or error, 2
+invalid spec (an unknown plugin or bad plugin params included), 128 + n when stopped by signal n (results saved: rerun the
+same command to resume; the run's sim containers are removed). Never imports ROS / docker SDKs: the plugins do, lazily."""
 from __future__ import annotations
 
 import argparse
@@ -22,17 +23,26 @@ from .core.sims import sim_prefix
 from .core.spec import EvalSpec, load
 
 
+def plugin(kind: str, name: str, *args):
+    """REGISTRY.create; a plugin the spec names that does not exist, or refuses its params, is an invalid spec."""
+    try:
+        return REGISTRY.create(kind, name, *args)
+    except DatagenError as e:                                   # RegistryError, the plugin's EvalError / DatagenError
+        raise SpecError(str(e)) from e
+
+
 def build_plugins(spec: EvalSpec, stages) -> PluginSet:
     p = PluginSet()
     if {"sample", "check", "rollout"} & set(stages):
-        p.sets = {n: REGISTRY.create("set", s.plugin, spec) for n, s in spec.sets.items()}
+        plugin("training", spec.training.plugin, spec, spec.training.params)         # the sets load it: refuse it now
+        p.sets = {n: plugin("set", s.plugin, spec) for n, s in spec.sets.items()}
     if "rollout" in stages:
-        p.policy = REGISTRY.create("policy", spec.policy.plugin, spec, spec.policy.params)
-        p.rollout = REGISTRY.create("rollout", spec.rollout.plugin, spec, spec.rollout.params)
-        p.judge = REGISTRY.create("judge", spec.judge.plugin, spec, spec.judge.params)
+        p.policy = plugin("policy", spec.policy.plugin, spec, spec.policy.params)
+        p.rollout = plugin("rollout", spec.rollout.plugin, spec, spec.rollout.params)
+        p.judge = plugin("judge", spec.judge.plugin, spec, spec.judge.params)
         p.rollout.validate(p.policy)
         if spec.ckpt:
-            p.ckpt = REGISTRY.create("ckpt", spec.ckpt.source, spec, spec.ckpt.params)
+            p.ckpt = plugin("ckpt", spec.ckpt.source, spec, spec.ckpt.params)
     return p
 
 

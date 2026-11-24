@@ -300,6 +300,34 @@ def test_a_bad_spec_exits_2_naming_the_key(root):
     assert rc == 2 and "sets.h.pool" in err
 
 
+INVALID = {     # a plugin the spec names that does not exist, or bad plugin params -> what the one stderr line names
+    "rollout": ({"rollout": {"plugin": "nope_rollout"}}, "nope_rollout"),
+    "policy": ({"policy": {"plugin": "nope_policy"}}, "nope_policy"),
+    "judge": ({"judge": {"criterion": "nope_judge"}}, "nope_judge"),
+    "ckpt": ({"ckpt": {"source": "nope_source"}}, "nope_source"),
+    "training": ({"training": {"plugin": "nope_training"}}, "nope_training"),
+    "sim params": ({"policy": {"plugin": "oracle"}, "rollout": {"plugin": "sim", "bogus": 1}}, "bogus"),
+    "oracle params": ({"policy": {"plugin": "oracle", "bogus": 1}}, "bogus"),
+    "local ckpt params": ({"ckpt": {"source": "local"}}, "path"),
+}
+
+
+@pytest.mark.parametrize("case", INVALID)
+def test_an_unknown_plugin_or_bad_plugin_params_exits_2_in_one_line(root, case):
+    training_manifest(root)
+    edits, named = INVALID[case]
+    rc, _, err = evaluate(root, "all", spec=spec_of(root, **edits))
+    assert rc == 2 and err.startswith("evaluate: ") and err.count("\n") == 1 and named in err, err
+    assert calls(root) == [] and not (root / "runs" / "eval" / "sys" / "results.json").exists()
+
+
+def test_the_expert_refuses_a_training_spec_its_generator_does_not_support_as_a_spec_error(root):
+    (root / "train.yaml").write_text(yaml.safe_dump(TRAIN | {"out": str(root / "train_run"), "generator": {"plugin": "fake_eval"}}))
+    rc, _, err = evaluate(root, "rollout", spec=spec_of(root, policy={"plugin": "expert"}, sets={"heldout": HELDOUT}))
+    assert rc == 2 and err.startswith("evaluate: generator fake_eval: no expert for task") and "Traceback" not in err
+    assert calls(root) == []
+
+
 def test_a_changed_spec_refuses_the_existing_out_and_run_does_not_matter(root):
     training_manifest(root)
     assert evaluate(root, "all")[0] == 0
@@ -340,12 +368,12 @@ def test_a_served_checkpoint_is_blocked_on_the_sim_rollout(root):
     assert rc == 0 and "rollout sim" in out                                                       # sample / check / dry-run still work
 
 
-def test_a_missing_ckpt_or_plugin_is_one_line_exit_1(root):
+def test_a_missing_ckpt_is_exit_1_and_an_unknown_plugin_exit_2(root):
     training_manifest(root)
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, ckpt={"source": "local", "path": "runs/ckpts/nope"}))
     assert rc == 1 and "ckpt runs/ckpts/nope: no config.json" in err and "Traceback" not in err
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, rollout={"plugin": "no_such_rollout"}))
-    assert rc == 1 and "no rollout plugin 'no_such_rollout'" in err
+    assert rc == 2 and "no rollout plugin 'no_such_rollout'" in err and "Traceback" not in err
 
 
 # ------------------------------------------------------------------ the Hugging Face checkpoint, without a download

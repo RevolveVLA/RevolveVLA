@@ -82,7 +82,8 @@ class Policy(ABC):
     client_only: bool = False       # True: no policy server container, the client side produces the actions
 
     def client_args(self, item: EvalItem) -> list[str]:
-        """The command line arguments of the policy client (rollout_client.py) for the scene `item`."""
+        """The command line arguments of the policy client (rollout_client.py) for the scene `item`. Called for every
+        config before any rollout: raise an EvalError for a config the policy cannot run."""
         return []
 
     def plan(self, item: EvalItem) -> Result:

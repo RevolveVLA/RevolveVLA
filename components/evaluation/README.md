@@ -10,7 +10,7 @@ each judged by the simulator's evaluator (judge `c0` = its `passed`). Reuses dat
 the command runs from. A re-run resumes from `<out>/results.json`; a changed spec refuses an existing `out`, and so does a
 checkpoint with new contents at the same path. `--dry-run` creates the run's plugins, so it refuses an unknown plugin, bad
 plugin params and a policy the rollout cannot run; it builds no set and resolves no checkpoint, so it does not check the
-configs (the oracle needs a recorded bag for each one).
+configs (the oracle needs a recorded bag for each one). The run checks every config before its first rollout.
 Exit codes: 0 ok, 1 failed check or error, 2 invalid spec (an unknown plugin or bad plugin params included), 128 + n when stopped
 by signal n (the run's containers are removed).
 

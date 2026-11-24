@@ -381,6 +381,32 @@ def test_the_dry_run_refuses_a_policy_the_sim_cannot_run_and_takes_one_it_can(ro
     assert not (root / "runs" / "eval" / "sys").exists()
 
 
+def oracle_spec(root):
+    """The oracle over a recorded training run (manifest.json: a passed episode with a bag per seed), sets train then
+    heldout: the train configs replay their bags, the held-out ones have none."""
+    training_manifest(root)
+    (root / "train_run" / "manifest.json").write_text(json.dumps({"episodes": [
+        {"seed": s, "passed": True, "bag": f"train/scene_{s}/bag"} for s in (0, 1, 2)]}))
+    spec = spec_of(root, policy={"plugin": "oracle"}, sets={"train": SPEC["sets"]["train"], "heldout": HELDOUT})
+    return {k: v for k, v in spec.items() if k != "ckpt"}
+
+
+@pytest.mark.parametrize("stage", ["rollout", "all"])
+def test_the_oracle_refuses_a_set_it_cannot_replay_before_the_first_rollout(root, stage):
+    rc, _, err = evaluate(root, stage, spec=oracle_spec(root))
+    assert rc == 1 and err.startswith("evaluate: policy oracle: no passed datagen episode") and "Traceback" not in err
+    assert calls(root) == []                                                      # not one train rollout ran before it
+    done = root / "runs" / "eval" / "sys" / "results.json"
+    assert not done.exists() or not any(s.get("rollouts") for s in results(root)["sets"].values())
+
+
+def test_the_oracle_rolls_out_the_set_it_can_replay(root):
+    rc, _, err = evaluate(root, "rollout", "--set", "train", spec=oracle_spec(root))
+    assert rc == 0, err
+    assert len(calls(root)) == 2 and {int(c.split()[1]) for c in calls(root)} <= {0, 1, 2}
+    assert not (root / "runs" / "eval" / "sys" / "heldout").exists()
+
+
 def test_a_missing_ckpt_is_exit_1_and_an_unknown_plugin_exit_2(root):
     training_manifest(root)
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, ckpt={"source": "local", "path": "runs/ckpts/nope"}))

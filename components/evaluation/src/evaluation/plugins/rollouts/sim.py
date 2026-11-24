@@ -7,12 +7,15 @@ recorder) relaunches the sim (up to `infra_retries` per config) and runs the epi
 failed episodes.
 
 The record is the evaluator's verdict (DATAGEN 4.3): passed, phases {name: status}, failed_phase, reason, duration_s, episode,
-bag, result_file; `error` when there is none: `wall limit` (the client ran over `wall_s`), `interrupted`, `infrastructure`, or
-the client's failure. Params (yaml `rollout: {plugin: sim, ...}`): `record` (images | no-images, default images: a policy needs
-the cameras, the oracle and the expert do not), `wall_s` (wall seconds per episode, 600), `ready_s` (wall seconds to be ready, 180),
+bag, result_file, and the policy's `notes` (the expert's: kept beside the verdict, an `error: ...` note included, as datagen
+keeps them); `error` when there is none: `wall limit` (the client ran over `wall_s`), `interrupted`, `infrastructure`, or the
+client's failure.
+
+Params (yaml `rollout: {plugin: sim, ...}`): `record` (images | no-images, default images: a policy needs the cameras, the
+oracle and the expert do not), `wall_s` (wall seconds per episode, 600), `ready_s` (wall seconds to be ready, 180),
 `infra_retries` (3), `lead_s` (0.1: time_from_start of each streamed point). Limits of the episode itself (budget, phase
-timeouts) are the task's. Only policies that bring their own actions (`client_only`: the oracle, the expert) run: a served checkpoint is
-blocked on the new simulator."""
+timeouts) are the task's. Only policies that bring their own actions (`client_only`: the oracle, the expert) run: a served
+checkpoint is blocked on the new simulator."""
 from __future__ import annotations
 
 import json
@@ -115,9 +118,10 @@ class SimRollout(Rollout):
             record = dict(base, episode=episode["episode"], resets=episode["resets"], steps=episode.get("steps"),
                           phases={p["name"]: p["status"] for p in res["phases"]}, failed_phase=res["failed_phase"],
                           reason=res["reason"], check=res["check"], passed=bool(res["passed"]), duration_s=res["duration_s"],
-                          bag=res["bag"], result_file=res["result_file"], error=None)
+                          bag=res["bag"], result_file=res["result_file"], notes=episode.get("notes"), error=None)
         except Failed as e:
-            record = dict(base, episode=None, phases=None, failed_phase=None, reason=None, passed=False, error=str(e))
+            record = dict(base, episode=None, phases=None, failed_phase=None, reason=None, passed=False, notes=None,
+                          error=str(e))
         (out / "rollout.json").write_text(json.dumps(record))
         return record
 

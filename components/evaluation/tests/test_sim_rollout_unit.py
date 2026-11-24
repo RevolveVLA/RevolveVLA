@@ -16,6 +16,7 @@ from evaluation.core.interfaces import EvalItem
 from evaluation.core.registry import REGISTRY
 from evaluation.core.sims import sim_prefix
 from evaluation.core.spec import RunnerSpec
+from evaluation.core.termination import termination
 from evaluation.plugins.rollouts import sim as S
 from revolve_common.sim_fake import FakeClient, FakeSession
 from revolve_common.sim_session import REPO, DomainPool, SimFault
@@ -287,6 +288,22 @@ def test_an_expert_rollout_is_the_evaluators_verdict(item, tmp_path):
     r = InProcess()
     rec = run(r, item, tmp_path, policy=expert)
     assert rec["passed"] and rec["policy"] == "expert" and r.client_calls[0][0][0] == "--spec"
+
+
+class Noting(InProcess):
+    """An expert client whose generator reports `notes` (its drive result)."""
+    def run_client(self, session, rollout, args, reset, log):
+        self.client_calls.append((args, reset))
+        gen = SimpleNamespace(prepare=lambda *a: None, drive=lambda *a: {"expert": "fake", "notes": self.notes})
+        C.play_expert(session.connect(), rollout, gen, rollout, "open_fridge_door", "mobile_panda", reset)
+        return 0
+
+
+@pytest.mark.parametrize("notes", ["seed 3 ok", "error: RuntimeError: grasp lost", "error: no plan"])
+def test_the_policy_notes_are_kept_beside_the_evaluators_verdict(item, tmp_path, notes):
+    rec = run(Noting(notes=notes), item, tmp_path, policy=expert)
+    assert rec["passed"] and rec["error"] is None and rec["notes"] == notes and termination(rec) == "success"
+    assert run(InProcess(), item, tmp_path, "3_r1")["notes"] is None                  # the oracle reports none
 
 
 def test_oracle_without_a_bag_raises(item, tmp_path):

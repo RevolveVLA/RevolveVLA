@@ -27,7 +27,8 @@ def fake_result(task: str, scene: str, robot: str, episode: int, passed: bool, o
             "t_fail": None if passed else 20.0, "check": None, "condition": None, "value": None,
             "duration_s": float(len(PHASES)) if passed else 20.0, "phases": phases, "sanity_last": {},
             "rate_hz": 99.0, "tick_ms": {"mean": 1.0, "max": 2.0}, "contacts": [], "gz_log": None,
-            "result_file": str(out / f"episode_{episode}.json"), "bag": str(out / f"episode_{episode}_bag")}
+            "result_file": str(out / f"episode_{episode}.json"), "bag": str(out / f"episode_{episode}_bag"),
+            "bag_error": None}
 
 
 def scene_name(scene: str) -> str:

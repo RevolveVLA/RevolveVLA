@@ -261,4 +261,5 @@ def test_other_errors_pass_through_and_close():
 def test_fault_exit_codes_round_trip():
     for kind in ss.EXIT_CODES:
         assert SimFault.from_exit(SimFault(kind).exit_code).kind == kind
+    assert ss.EXIT_CODES[ss.BAG_FAULT] == 81 and len(set(ss.EXIT_CODES.values())) == len(ss.EXIT_CODES)
     assert SimFault.from_exit(0) is None and SimFault.from_exit(1) is None

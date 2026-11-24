@@ -21,9 +21,15 @@ so it gets the transient-local /tf_static and /robot_description). At the end th
 <run_dir>/episode_<n>.json: once that file exists, the episode's files are complete (with the gz log copied first to
 <run_dir>/episode_<n>_gz.log: the log itself is in the container). Episode numbers continue after the highest n of
 any episode_<n> file already in run_dir, a bag without a result too (a relaunch into the same run_dir after a killed
-episode overwrites nothing; an existing bag dir is never recorded into). ~/state (std_msgs/String JSON, 10 Hz): the
-sim time, the active phase and every condition's current value (also between episodes; null when not computable,
-e.g. a slip condition outside its phase).
+episode overwrites nothing; an existing bag dir is never recorded into). The episode's clock starts once the recorder
+has answered its record call (a slow recorder costs the episode none of its budget). A recorder call that fails (no
+service, no reply within its wall limit: BAG_START_S for a start's calls together, BAG_STOP_S for the stop; an error;
+a bag left without its metadata.yaml; an existing bag dir) is a fault of the sim: ~/state carries `fault` from then
+on and ~/start refuses with `sim fault bag_fault: <why>` (SimClient raises it, the host relaunches the sim), so the
+recorder is not called again. A failed record starts no episode; after a failed stop the result file has `bag` null
+and `bag_error`, and the unclosed bag dir is removed. ~/state (std_msgs/String JSON, 10 Hz): the sim time, the active
+phase, every condition's current value (also between episodes; null when not computable, e.g. a slip condition outside
+its phase) and `fault` (null, or {kind, detail} once the sim has one).
 A world reset (/simulator/reset, revolve_sim/reset.py: sim time jumps back) re-arms it: a running episode ends with
 reason `reset`, every input is dropped for SETTLE_S, then it is ready again once its inputs are live (~/start).
 ~/state `resets` counts the resets it has seen.
@@ -52,6 +58,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from revolve_common import specs
+from revolve_common.sim_session import BAG_FAULT, FILES_TIMEOUT_S, SIM_FAULT_REPLY, START_TIMEOUT_S
 from ros_gz_interfaces.msg import Contacts
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
@@ -62,6 +69,7 @@ from trajectory_msgs.msg import JointTrajectory
 
 from revolve_sim.episode import Episode, next_episode
 from revolve_sim.metrics import GROUND, Metrics, Snapshot, collision_geometry, pose_matrix
+from revolve_sim.reset import SETTLE_TIMEOUT_S
 from revolve_sim.robot import command_topics, describe, robot_dir
 from revolve_sim.world import make_world
 
@@ -69,8 +77,12 @@ HISTORY = 200               # gz pose messages kept per model (100 Hz: 2 s)
 SYNC_MAX_AGE_S = 0.5        # an input older than this (a stalled publisher) does not hold the common stamp back
 CONTACT_WINDOW_S = 0.05     # a sensor's contacts count until this long after its message (it publishes at 100 Hz)
 SETTLE_S = 0.5             # sim time after a reset during which inputs (also late ones from before it) are dropped
-BAG_CALL_S = 10.0           # wall timeout of a rosbag2 recorder service call (stop: flushes and closes the bag)
+BAG_START_S = 20.0          # wall limit of an episode start's recorder calls together (the client: START_TIMEOUT_S)
+BAG_STOP_S = 15.0           # wall limit of the stop at its end (it flushes and closes the bag, ~100 MB with images);
+                            # below reset.py's 20 s wait for ~/state, which the stop of a reset-ended episode holds up
 BAG_RESULT_S = 0.1          # wall time between publishing the result and stopping the recorder
+assert BAG_START_S < START_TIMEOUT_S and BAG_STOP_S < SETTLE_TIMEOUT_S and \
+    BAG_STOP_S + BAG_RESULT_S < FILES_TIMEOUT_S, 'a recorder limit at or above the wait of a client or of reset.py'
 GZ_PROBLEM = re.compile(r'\[(error|critical)\]')
 MSG_TYPES = {'geometry_msgs/msg/TwistStamped': TwistStamped, 'trajectory_msgs/msg/JointTrajectory': JointTrajectory}
 
@@ -160,7 +172,7 @@ class Evaluator(Node):
         # the task's language instruction, latched: every episode bag gets it once (the dataset's Rosetta `tasks` channel)
         self.prompt_pub = self.create_publisher(String, '/task/prompt', latched)
         self.prompt_pub.publish(String(data=self.res.task.prompt))
-        self.bag_clients, self.bag_idle = {}, False
+        self.bag_clients, self.bag_idle, self.fault = {}, False, None
         if self.bag:
             from rosbag2_interfaces.srv import Record, Resume, Stop
             self.bag_clients = {k: (self.create_client(t, f'/rosbag2_recorder/{k}'), t)
@@ -330,29 +342,53 @@ class Evaluator(Node):
             self.finish(t, result)
 
     def start(self, t):
+        """An episode, asked for at sim time t: its bag first, then its clock (a slow recorder costs it no budget). If
+        its bag fails, no episode starts and the sim has its fault (~/start refuses from then on)."""
+        self.n_episodes = max(self.n_episodes, next_episode(self.run_dir))   # files another writer left meanwhile
+        self.started = True
+        self.bag_path = None
+        if self.bag and (why := self.record(self.run_dir / f'episode_{self.n_episodes}_bag')):
+            self.bag_failed(why)
+            return
+        asked, t = t, self.get_clock().now().nanoseconds * 1e-9
         self.metrics.reset_phase()
         self.episode = Episode(self.res.task, self.res.sanity, t)
         self.t_start, self.ticks, self.tick_wall = t, 0, []
         with self.lock:
             self.counted_from = (self.bad_commands, len(self.gz_lines))
         self.gz_start = self.gz_offset      # read_gz_log runs in this callback group: not meanwhile
-        self.started = True
-        self.bag_path = None
-        self.n_episodes = max(self.n_episodes, next_episode(self.run_dir))   # files another writer left meanwhile
-        if self.bag:
-            if not self.bag_idle:    # the launch's recording (paused, a scratch bag): stopped, unpaused for good
-                self.bag_idle = self.bag_call('stop') is not None and self.bag_call('resume') is not None
-            uri = self.run_dir / f'episode_{self.n_episodes}_bag'
-            if uri.exists():    # rosbag2 would record into "<uri>(1)" and still answer success: never ask it to
-                r, why = None, f'{uri} exists'
-            else:
-                r = self.bag_call('record', uri=str(uri))
-                why = r.error_string if r else 'no reply'
-            if r is not None and r.return_code == 0:
-                self.bag_path = str(uri)
-            else:
-                self.get_logger().error(f'rosbag2 recorder: episode not recorded ({why})')
-        self.get_logger().info(f'episode {self.n_episodes} started at t={t:.3f}')
+        self.get_logger().info(f'episode {self.n_episodes} started at t={t:.3f} (asked at t={asked:.3f})')
+
+    def record(self, uri):
+        """Record the episode's bag at uri -> None (self.bag_path set), else why not. The launch's recording (paused, a
+        scratch bag) is stopped and unpaused for good first, once. All within BAG_START_S."""
+        deadline = time.monotonic() + BAG_START_S
+        if uri.exists():        # rosbag2 would record into "<uri>(1)" and still answer success: never ask it to
+            return f'{uri} exists'
+        if not self.bag_idle:
+            for name in ('stop', 'resume'):     # a reply is enough: they only end the scratch recording
+                if why := self.bag_call(name, deadline, check=False):
+                    return f'the launch recording: {why}'
+            self.bag_idle = True
+        if why := self.bag_call('record', deadline, uri=str(uri)):
+            return why
+        self.bag_path = str(uri)
+        return None
+
+    def stop_bag(self):
+        """Stop the episode's recording (within BAG_STOP_S) -> None once its bag is closed (metadata.yaml written),
+        else why not."""
+        w0 = time.monotonic()
+        why = self.bag_call('stop', w0 + BAG_STOP_S)
+        self.get_logger().info(f'episode {self.n_episodes}: rosbag2 stop took {time.monotonic() - w0:.2f} s')
+        if not why and not (Path(self.bag_path) / 'metadata.yaml').is_file():
+            why = f'stop: {self.bag_path} has no metadata.yaml'
+        return why
+
+    def bag_failed(self, why):
+        """A failed recorder call: the sim's fault from now on (~/start refuses, so there is only ever one)."""
+        self.fault = {'kind': BAG_FAULT, 'detail': f'rosbag2 recorder: {why}'}
+        self.get_logger().error(f'{self.fault["detail"]} (episode {self.n_episodes}: no bag; a sim fault)')
 
     def gz_log_copy(self, n):
         """The episode's part of the gz server's console log (from its start to now) into the run dir,
@@ -382,11 +418,14 @@ class Evaluator(Node):
                                    if not any(x.startswith(GROUND + '::') for x in (a, b))}),
                'gz_log': self.gz_log_copy(n),
                'result_file': str(self.run_dir / f'episode_{n}.json'),
-               'bag': self.bag_path}
+               'bag': self.bag_path, 'bag_error': None}
         self.result_pub.publish(String(data=json.dumps(out)))
         if self.bag_path:
             time.sleep(BAG_RESULT_S)        # the recorder gets the result before it stops
-            self.bag_call('stop')
+            if why := self.stop_bag():      # the file, written last, is the final word: no bag that cannot be opened
+                self.bag_failed(why)
+                out['bag'], out['bag_error'] = None, self.fault['detail']
+                shutil.rmtree(self.bag_path, ignore_errors=True)     # unclosed: nobody can read it, up to ~100 MB
         Path(out['result_file']).write_text(json.dumps(out, indent=1))
         self.episode = None
         self.n_episodes += 1
@@ -395,31 +434,37 @@ class Evaluator(Node):
                                f'at t={result["duration_s"]} s -> {out["result_file"]}')
 
     def on_start(self, req, res):
-        if self.episode is not None:
+        def refused():
+            return f'{SIM_FAULT_REPLY}{self.fault["kind"]}: {self.fault["detail"]}'
+        if self.fault:          # only ever set with no episode running (start, finish)
+            res.success, res.message = False, refused()
+        elif self.episode is not None:
             res.success, res.message = False, f'episode {self.n_episodes} is running'
         elif not self.ready:
             res.success, res.message = False, 'inputs not ready: ' + ', '.join(
                 k for k, v in self.values.items() if not math.isfinite(v)) if self.values else 'no robot pose yet'
         else:
-            self.start(self.get_clock().now().nanoseconds * 1e-9)
-            res.success, res.message = True, f'episode {self.n_episodes}'
+            self.start(self.get_clock().now().nanoseconds * 1e-9)         # no episode if its bag failed
+            res.success = self.fault is None
+            res.message = f'episode {self.n_episodes}' if res.success else refused()
         return res
 
-    def bag_call(self, name, **req):
-        """Call a rosbag2 recorder service and wait for its reply (the clients are in the default callback group,
-        served by another executor thread) -> the response, None on no service / timeout."""
+    def bag_call(self, name, deadline, check=True, **req):
+        """Call a rosbag2 recorder service and wait for its reply until `deadline` (time.monotonic(); the wait for the
+        service counts too). The clients are in the default callback group, served by another executor thread.
+        -> None on a reply (with `check`: a reply with return_code 0), else why not."""
         cli, typ = self.bag_clients[name]
-        if not cli.wait_for_service(timeout_sec=BAG_CALL_S):
-            self.get_logger().warning(f'rosbag2 recorder: no {name} service')
-            return None
-        f = cli.call_async(typ.Request(**req))
         w0 = time.monotonic()
-        while not f.done() and time.monotonic() - w0 < BAG_CALL_S:
+        if not cli.wait_for_service(timeout_sec=max(0.0, deadline - w0)):
+            return f'no {name} service'
+        f = cli.call_async(typ.Request(**req))
+        while not f.done() and time.monotonic() < deadline:
             time.sleep(0.005)
         if not f.done():
-            self.get_logger().warning(f'rosbag2 recorder: {name} timed out')
-            return None
-        return f.result()
+            return f'{name} timed out after {time.monotonic() - w0:.1f} s'
+        if check and (r := f.result()).return_code != 0:
+            return f'{name}: {r.error_string or f"return code {r.return_code}"}'
+        return None
 
     def publish_state(self):
         t = self.get_clock().now().nanoseconds * 1e-9
@@ -430,7 +475,8 @@ class Evaluator(Node):
         values = {k: self.values.get(k) for k, _ in self.conditions}
         state = {'t': round(t, 4), 'ready': self.ready, 'resets': self.resets,
                  'episode': self.n_episodes if ep is not None else None, 'phase': ep.phase if ep else None,
-                 'values': {k: (round(v, 6) if v is not None and math.isfinite(v) else None) for k, v in values.items()}}
+                 'values': {k: (round(v, 6) if v is not None and math.isfinite(v) else None) for k, v in values.items()},
+                 'fault': self.fault}
         self.state_pub.publish(String(data=json.dumps(state)))
 
 

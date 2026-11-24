@@ -2,7 +2,8 @@
 (ROS 2 Lyrical, `ClientContainer` in sim_session.py): wait for ready, start episodes, reset between them, wait for the
 result and its files. rclpy is imported only in `SimClient.connect()` (a MultiThreadedExecutor in a background thread,
 `use_sim_time`, /evaluator/result transient local); everything else is plain Python. A fault of the sim raises
-`SimFault`; `run_client` turns it into the exit code the host relaunches on.
+`SimFault`; `run_client` turns it into the exit code the host relaunches on. The sim's own faults (a failed rosbag2
+recorder: /evaluator/start refusing with `sim fault <kind>: ...`, a result file's `bag_error`) raise it too.
 """
 from __future__ import annotations
 
@@ -13,14 +14,16 @@ import threading
 import time
 from collections import deque
 
-from .sim_session import READY_TIMEOUT, READY_TIMEOUT_S, RESET_FAILED, RESULT_TIMEOUT, SimFault, wait_files
+from .sim_session import (BAG_FAULT, EXIT_CODES, FILES_TIMEOUT_S, READY_TIMEOUT, READY_TIMEOUT_S, RESET_FAILED,
+                          RESULT_TIMEOUT, SIM_FAULT_REPLY, START_TIMEOUT_S, SimFault, wait_files)
 
 RESET_TIMEOUT_S = 60.0          # the service answers in ~2 s; it waits at most 20 s per step
 RESULT_TIMEOUT_S = 120.0        # wall: a task's budget_s is 45 s of sim time at real-time factor 1
 
 
 class EpisodeRefused(RuntimeError):
-    """/evaluator/start said no (inputs not ready, or an episode is running)."""
+    """/evaluator/start said no (inputs not ready, or an episode is running). A refusal for a fault of the sim (`sim
+    fault bag_fault: ...`, a failed rosbag2 recorder, exit code 81) raises SimFault instead."""
 
 
 class SimClient:
@@ -134,9 +137,13 @@ class SimClient:
         self._tf_listener = TransformListener(self.tf, self.node, spin_thread=False)
 
     def start_episode(self) -> int:
-        """/evaluator/start -> the episode number n; EpisodeRefused when it says no."""
-        ok, msg = self._trigger("/evaluator/start", 30.0)
+        """/evaluator/start -> the episode number n; EpisodeRefused when it says no, SimFault when it says no for a
+        fault of the sim (`sim fault <kind>: <detail>`)."""
+        ok, msg = self._trigger("/evaluator/start", START_TIMEOUT_S)
         if not ok:
+            kind, _, detail = msg.removeprefix(SIM_FAULT_REPLY).partition(": ")
+            if msg.startswith(SIM_FAULT_REPLY) and kind in EXIT_CODES:
+                raise SimFault(kind, detail)
             raise EpisodeRefused(msg)
         return int(msg.split()[-1])
 
@@ -146,9 +153,13 @@ class SimClient:
             raise SimFault(RESULT_TIMEOUT, f"no result for episode {n} after {timeout_s:.0f} s")
         return self.results[n]
 
-    def wait_files(self, n: int, timeout_s: float = 30.0) -> dict:
-        """Episode n's `episode_<n>.json` (parsed): its bag is closed and complete once the file exists."""
-        return wait_files(self.out, n, timeout_s)
+    def wait_files(self, n: int, timeout_s: float = FILES_TIMEOUT_S) -> dict:
+        """Episode n's `episode_<n>.json` (parsed): its bag is closed and complete once the file exists. A result whose
+        bag failed (`bag_error`) raises SimFault(bag_fault): the recorder of this sim is broken."""
+        result = wait_files(self.out, n, timeout_s)
+        if result.get("bag_error"):
+            raise SimFault(BAG_FAULT, f"episode {n}: {result['bag_error']}")
+        return result
 
     def close(self) -> None:
         if self.node is None:

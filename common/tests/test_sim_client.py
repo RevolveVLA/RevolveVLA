@@ -91,3 +91,25 @@ def test_wait_files(tmp_path):
     c = Client({}, out=tmp_path)
     (tmp_path / "episode_1.json").write_text('{"episode": 1}')
     assert c.wait_files(1) == {"episode": 1}
+
+
+def test_start_episode_raises_the_sims_own_fault():
+    c = Client({"/evaluator/start": (False, "sim fault bag_fault: rosbag2 recorder: record timed out after 20.0 s")})
+    with pytest.raises(ss.SimFault) as e:
+        c.start_episode()
+    assert (e.value.kind, e.value.detail, e.value.exit_code) == (
+        "bag_fault", "rosbag2 recorder: record timed out after 20.0 s", 81)
+    c.replies["/evaluator/start"] = (False, "sim fault nonsense: x")      # not a fault kind: an ordinary refusal
+    with pytest.raises(EpisodeRefused):
+        c.start_episode()
+
+
+def test_wait_files_raises_on_a_bag_error(tmp_path):
+    c = Client({}, out=tmp_path)
+    (tmp_path / "episode_1.json").write_text(json.dumps({"episode": 1, "bag": None,
+                                                         "bag_error": "rosbag2 recorder: stop timed out"}))
+    with pytest.raises(ss.SimFault, match="stop timed out") as e:
+        c.wait_files(1)
+    assert e.value.kind == ss.BAG_FAULT
+    (tmp_path / "episode_2.json").write_text('{"episode": 2, "bag": "/o/episode_2_bag", "bag_error": null}')
+    assert c.wait_files(2)["bag_error"] is None

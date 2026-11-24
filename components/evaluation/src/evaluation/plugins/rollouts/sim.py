@@ -2,8 +2,9 @@
 `--no-autostart`, `<set>/<seed>_sim/` as its `--out`, a leased container name + ROS domain), kept for the config's rollouts
 (`release` removes it): every episode runs in a client container beside it (`python3 -m evaluation.rollout_client`: reset the
 sim unless it is fresh, start the episode, stream the policy's actions, wait for the result). Retries are new episodes from
-the start (the same reset). A SimFault (clock fault, sim exit, ready / reset / result timeout) relaunches the sim (up to
-`infra_retries` per config) and runs the episode again: infrastructure faults are not failed episodes.
+the start (the same reset). A SimFault (clock fault, sim exit, ready / reset / result / files timeout, a failed rosbag2
+recorder) relaunches the sim (up to `infra_retries` per config) and runs the episode again: infrastructure faults are not
+failed episodes.
 
 The record is the evaluator's verdict (DATAGEN 4.3): passed, phases {name: status}, failed_phase, reason, duration_s, episode,
 bag, result_file; `error` when there is none: `wall limit` (the client ran over `wall_s`), `interrupted`, `infrastructure`, or

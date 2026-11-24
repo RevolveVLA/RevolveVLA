@@ -170,8 +170,8 @@ generous timeout (we use 180 s), tear the sim down and relaunch.
 
 | Interface | Type | Semantics |
 |---|---|---|
-| `/evaluator/start` | `std_srvs/srv/Trigger` | Starts an episode at the current sim time. `success: true`, `message: "episode <n>"` (n = the episode number, also the file index). Refused with `success: false` when inputs are not ready (`"inputs not ready: ..."`) or an episode is running (`"episode <n> is running"`). |
-| `/evaluator/state` | `std_msgs/msg/String`, JSON, 10 Hz | `{"t": <sim time s>, "ready": bool, "resets": int, "episode": int or null, "phase": str or null, "values": {key: float or null}}`. `episode`/`phase` are null between episodes. `values` holds every condition's current value (also between episodes; null when it cannot be computed, e.g. a `slip` condition outside its phase or before the inputs are live), keyed `<phase>.done[i]`, `<phase>.while[i]`, `sanity.<check>`. `resets` counts the world resets the evaluator has seen. |
+| `/evaluator/start` | `std_srvs/srv/Trigger` | Starts an episode at the current sim time. `success: true`, `message: "episode <n>"` (n = the episode number, also the file index). Refused with `success: false` when inputs are not ready (`"inputs not ready: ..."`) or an episode is running (`"episode <n> is running"`). Once the sim's rosbag2 recorder has failed, every start is refused with `"sim fault bag_fault: <why>"` and no episode starts: relaunch. |
+| `/evaluator/state` | `std_msgs/msg/String`, JSON, 10 Hz | `{"t": <sim time s>, "ready": bool, "resets": int, "episode": int or null, "phase": str or null, "values": {key: float or null}, "fault": null or {"kind", "detail"}}`. `episode`/`phase` are null between episodes. `values` holds every condition's current value (also between episodes; null when it cannot be computed, e.g. a `slip` condition outside its phase or before the inputs are live), keyed `<phase>.done[i]`, `<phase>.while[i]`, `sanity.<check>`. `resets` counts the world resets the evaluator has seen. `fault` is set once the sim's rosbag2 recorder has failed (`kind` `bag_fault`) and stays set. |
 | `/evaluator/result` | `std_msgs/msg/String`, JSON, **transient local** (depth 1) | Published once when an episode ends (the schema below). A late subscriber gets the last result. |
 
 The evaluator runs at 100 Hz on sim time. An episode ends when the last phase passes (`passed: true`) or when a phase
@@ -199,7 +199,7 @@ Result JSON (also written to `<out>/episode_<n>.json`):
  "contacts": [],
  "gz_log": "/abs/path/to/out/episode_0_gz.log",
  "result_file": "/abs/path/to/out/episode_0.json",
- "bag": "/abs/path/to/out/episode_0_bag"
+ "bag": "/abs/path/to/out/episode_0_bag", "bag_error": null
 }
 ```
 
@@ -214,13 +214,16 @@ Result JSON (also written to `<out>/episode_<n>.json`):
 | `sanity_last` | The last sanity values. |
 | `contacts` | Robot contacts at the end (not with the ground), for debugging a contact failure. |
 | `rate_hz`, `tick_ms` | Evaluator rate and cost (a health signal; expect ~99-100 Hz). |
+| `bag_error` | Null, or why the episode's bag did not close (the recorder failed at the stop). The unclosed bag is removed, the episode has no bag, and the sim refuses later starts: a sim fault, relaunch. |
 | `sim_time_start` | Sim time at the start. Sim time restarts at 1 s on every reset, so this is not unique across episodes. |
-| `result_file`, `bag`, `gz_log` | Absolute paths (host paths with `--out`). `bag` is a rosbag2 directory; null with recording off. `gz_log` is a copy of the episode's part of the gz server's console log, from its start to its end (the log itself is inside the container); empty if gz wrote nothing meanwhile, null if gz wrote no log. |
+| `result_file`, `bag`, `gz_log` | Absolute paths (host paths with `--out`). `bag` is a rosbag2 directory; null with recording off, or after a failed stop (then `bag_error` says why). `gz_log` is a copy of the episode's part of the gz server's console log, from its start to its end (the log itself is inside the container); empty if gz wrote nothing meanwhile, null if gz wrote no log. |
 
 **Completion rule:** `/evaluator/result` is published first (so that it is inside the bag); then the bag is closed
 (its `metadata.yaml` written); then `episode_<n>.json` is written. **Once `episode_<n>.json` exists, the episode's
 files are complete.** Wait for that file before you read the bag, reference it in the manifest as final, or tear
-the sim down. This typically takes well under a second after the result message.
+the sim down. This typically takes well under a second after the result message. The file is the final word on the
+bag: if the bag did not close, the file has `bag: null` and `bag_error`, while the message, sent before, still names
+the bag.
 
 ### 4.4 Reset: `/simulator/reset` and the per-episode loop
 
@@ -242,10 +245,10 @@ for each wanted episode on this scene instance:
     if not the first episode of this sim:
         call /simulator/reset                                       (success false -> relaunch)
         wait for an /evaluator/state with resets > r and ready: true
-    call /evaluator/start  -> "episode <n>"
+    call /evaluator/start  -> "episode <n>"                         ("sim fault ..." -> relaunch)
     plan and command the robot (section 5), in sim time
     wait for /evaluator/result with episode == n
-    wait for <scene dir>/episode_<n>.json                           (the files are complete)
+    wait for <scene dir>/episode_<n>.json                           (the files are complete; bag_error -> relaunch)
     record the episode in the manifest (passed or not)
 teardown: docker rm -f <name>
 ```
@@ -257,7 +260,9 @@ Notes:
   written as usual, and its bag can end with up to ~0.2 s of messages after the jump back in sim time.
 * Episodes of the same scene instance reset the sim. **A different scene instance is a new sim**: tear down and
   relaunch with the new `--scene` (the robot start is part of the world).
-* Relaunch also when the reset fails, readiness times out, the sim exits, or you see the clock fault (section 12).
+* Relaunch also when the reset fails, readiness times out, the sim exits, you see the clock fault (section 12), a
+  start is refused with `sim fault ...`, or a result file has `bag_error`. `revolve_common.sim_client.SimClient`
+  raises the last two as a `SimFault` (`bag_fault`, exit code 81 of a client container).
 * Teardown is `docker rm -f <name>` (this is also what kills the `revolve sim` subprocess). It does not leak
   resources with the UDPv4 transport.
 

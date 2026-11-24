@@ -2,7 +2,6 @@
 container, ROS and the bag reader are the GPU test's)."""
 import json
 import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np

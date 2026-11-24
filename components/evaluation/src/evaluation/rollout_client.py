@@ -5,7 +5,7 @@ the policy acts until the evaluator's result: the oracle streams a bag's actions
 `joint_trajectory` per controller + `cmd_vel`, 30 Hz, sim time: DATAGEN-v2.md 5.2), the expert runs the training spec's datagen
 generator closed-loop (`prepare` before the episode starts, `drive` after). Then wait for the result's files and write
 `<rollout>/episode.json` = {episode, resets, result, + the policy's: steps | expert, notes}. Exit code: 0 done, a SimFault's code
-(75-78: the host relaunches the sim), 1 anything else."""
+(75-78, and 81 for a failed rosbag2 recorder: the host relaunches the sim), 1 anything else."""
 from __future__ import annotations
 
 import argparse

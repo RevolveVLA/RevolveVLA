@@ -65,11 +65,11 @@ the sim keeps running the old code without a warning.
 REVOLVE_TEST_ROBOT=mobile_panda ./revolve test simulator    # one robot only
 ```
 
-Each test module starts its own sim container and runs a check script in it. They cover bring-up, control of
-every robot, a MoveIt smoke test, scoring, full MoveIt episodes for both tasks, the reset loop, the datagen
-contract and each robot's Rosetta contract on real bags. `test_cli.py`, `test_episode_unit.py` and
-`test_episode_numbers.py` need no Docker. `test_rosetta_contracts.py` needs the simulator image but no GPU. Logs
-go to `runs/test_simulator/<time>/`.
+Each test module starts its own sim container and runs a check script in it. They cover bring-up, control of every
+robot, a MoveIt smoke test, scoring, full MoveIt episodes for both tasks, the reset loop, the datagen contract,
+each robot's Rosetta contract on real bags, and a slow or dead rosbag2 recorder (its process frozen with SIGSTOP).
+`test_cli.py`, `test_episode_unit.py` and `test_episode_numbers.py` need no Docker. `test_rosetta_contracts.py`
+needs the simulator image but no GPU. Logs go to `runs/test_simulator/<time>/`.
 
 ## Files
 

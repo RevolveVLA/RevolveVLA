@@ -4,7 +4,8 @@ DIR/scene.yaml (the scene with the robot start moved, as a randomizer writes it)
 fixture; the robot must start at the instance's robot_start), the
 client (check_contract.py) in its own container from the sim image on the host network with ROS_DOMAIN_ID=D, using only
 the documented interface: two episodes with a reset between them, then the files in DIR: two result JSONs, two gz log
-copies and two closed bags, every frozen topic (config/record.yaml) with messages, the cameras JPEG at ~30 Hz,
+copies and two closed bags (every bag the topic or the file result names opens with rosbag2; the file names the
+topic's bag, bag_error null), every frozen topic (config/record.yaml) with messages, the cameras JPEG at ~30 Hz,
 /tf_static and /robot_description, controller_state at >= 30 Hz, and a 30 Hz action series (controller_state reference +
 cmd_vel) from each bag. Then the robot's Rosetta contract against both bags with Rosetta's own loader and decoders
 (check_rosetta.py: every contract topic with messages, the client streamed cmd_vel and both joint_trajectory topics,
@@ -74,6 +75,14 @@ def test_contract(sim):
     assert r["start_err_m"] <= 0.01 and r["reset"]["start_err_m"] <= 0.01, r     # at the instance's robot_start
     for ep in eps:
         res = ep["result"]
+        # every bag a result names opens; the file (the final word) names the topic's bag, without a bag_error
+        f = ep["file_result"]
+        assert f is not None, ep["file_error"]
+        assert res["bag"] is not None and f["bag"] is not None, (res["bag"], f["bag"])
+        assert {o["source"] for o in ep["bags_open"]} == {"topic", "file"}, ep["bags_open"]
+        assert all(o["error"] is None for o in ep["bags_open"]), ep["bags_open"]
+        assert f["bag"] == res["bag"], (f["bag"], res["bag"])
+        assert "bag_error" in f and f["bag_error"] is None, f
         assert res["reason"] == "timeout_s" and res["rate_hz"] >= 95.0, res
         assert ep["in_out_dir"] and ep["bag_closed_at_result_file"], ep
         assert not ep["missing"] and not ep["extra"] and not ep["empty"], (ep["missing"], ep["extra"], ep["empty"])

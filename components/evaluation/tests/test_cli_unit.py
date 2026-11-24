@@ -56,9 +56,11 @@ def test_dry_run_prints_the_plan_and_touches_nothing(tmp_path, capsys):
     assert not (tmp_path / "run").exists() and calls(tmp_path) == []
 
 
-def test_dry_run_needs_no_plugin(tmp_path, capsys):
-    spec = SPEC | {"ckpt": {"source": "no_such_source"}, "judge": {"criterion": "nope"}}
-    assert evaluate(tmp_path, "--dry-run", spec=spec) == 0
+@pytest.mark.parametrize("bad", [{"ckpt": {"source": "no_such_source"}}, {"judge": {"criterion": "nope"}}])
+def test_a_dry_run_refuses_the_plugins_the_run_refuses_and_only_those_of_its_stages(tmp_path, capsys, bad):
+    assert evaluate(tmp_path, "--dry-run", spec=SPEC | bad) == 2 and evaluate(tmp_path, spec=SPEC | bad) == 2
+    assert evaluate(tmp_path, "sample", "--dry-run", spec=SPEC | bad) == 0          # the sample stage creates neither
+    assert not (tmp_path / "run").exists() and calls(tmp_path) == []
 
 
 def test_all_runs_the_stages_and_resumes(tmp_path, capsys):
@@ -147,7 +149,7 @@ def test_importing_the_cli_pulls_no_docker_or_torch():
 
 
 def test_revolve_evaluate_dry_run_on_the_repo_spec():
-    r = subprocess.run([sys.executable, str(REPO / "revolve"), "evaluate", "specs/eval/fridge_panda_v2.yaml", "--dry-run"],
+    r = subprocess.run([sys.executable, str(REPO / "revolve"), "evaluate", "specs/eval/fridge_panda_v2.yaml", "sample", "--dry-run"],
                        capture_output=True, text=True, cwd=REPO)
     assert r.returncode == 0, r.stderr
     assert "[dry-run] set heldout" in r.stdout and "[dry-run] ckpt: local" in r.stdout

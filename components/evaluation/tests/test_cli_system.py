@@ -364,8 +364,21 @@ def test_a_served_checkpoint_is_blocked_on_the_sim_rollout(root):
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, rollout={"plugin": "sim"}))      # policy smolvla
     assert rc == 2 and "policy 'smolvla' is not available on the new simulator" in err and "Traceback" not in err
     assert not (root / "runs" / "eval" / "sys" / "results.json").exists()
-    rc, out, _ = evaluate(root, "all", "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))
-    assert rc == 0 and "rollout sim" in out                                                       # sample / check / dry-run still work
+    rc, out, err = evaluate(root, "all", "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))
+    assert rc == 2 and "not available on the new simulator" in err and not out                   # the dry run refuses it too
+    rc, out, _ = evaluate(root, "check", "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))
+    assert rc == 0 and "rollout sim" in out                                                       # sample / check still work
+
+
+@pytest.mark.parametrize("stage", ["all", "rollout"])
+def test_the_dry_run_refuses_a_policy_the_sim_cannot_run_and_takes_one_it_can(root, stage):
+    training_manifest(root)
+    rc, out, err = evaluate(root, stage, "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))      # policy smolvla
+    assert rc == 2 and err.startswith("evaluate: ") and "not available on the new simulator" in err and not out
+    oracle = {k: v for k, v in spec_of(root, policy={"plugin": "oracle"}, rollout={"plugin": "sim"}).items() if k != "ckpt"}
+    rc, out, err = evaluate(root, stage, "--dry-run", "--set", "train", spec=oracle)
+    assert rc == 0 and "policy oracle, rollout sim" in out and "Traceback" not in err, err
+    assert not (root / "runs" / "eval" / "sys").exists()
 
 
 def test_a_missing_ckpt_is_exit_1_and_an_unknown_plugin_exit_2(root):
@@ -398,11 +411,16 @@ def test_hf_checkpoint_with_a_stubbed_download(root):
 
 
 # ------------------------------------------------------------------ the repo's specs: valid, a dry run needs no run or checkpoint
-@pytest.mark.parametrize("name", ["fridge_panda_v2", "drawer_so101xl_v2", "smoke_v2"])
-def test_the_repo_specs_dry_run(name):
-    rc = subprocess.run([sys.executable, str(REVOLVE), "evaluate", f"specs/eval/{name}.yaml", "all", "--dry-run"],
-                        capture_output=True, text=True, cwd=REPO)
-    assert rc.returncode == 0, rc.stderr
+@pytest.mark.parametrize("name, stage, rc, says", [
+    ("fridge_panda_v2", "all", 2, "not available on the new simulator"),     # smolvla: blocked on the sim rollout
+    ("fridge_panda_v2", "sample", 0, ""),
+    ("drawer_so101xl_v2", "all", 0, ""),
+    ("smoke_v2", "all", 0, ""),
+])
+def test_the_repo_specs_dry_run(name, stage, rc, says):
+    r = subprocess.run([sys.executable, str(REVOLVE), "evaluate", f"specs/eval/{name}.yaml", stage, "--dry-run"],
+                       capture_output=True, text=True, cwd=REPO)
+    assert r.returncode == rc and says in r.stderr, r.stderr
 
 
 @pytest.mark.skipif(not (REPO / "assets/generated_partnet/fridge/model.sdf").is_file(), reason="needs the kitchen assets")

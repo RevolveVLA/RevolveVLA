@@ -85,6 +85,14 @@ class Policy(ABC):
         """The command line arguments of the policy client (rollout_client.py) for the scene `item`."""
         return []
 
+    def plan(self, item: EvalItem) -> Result:
+        """Host side, once per config before its first rollout: make what the client needs for `item` (the expert: its
+        generator's `plan` step). A failed Result makes the config's tries stack errors with its reason. Default: nothing."""
+        return Result()
+
+    def stop(self) -> None:
+        """The run is being aborted: remove what `plan` started (the expert: its generator's plan containers)."""
+
 
 class Rollout(ABC):
     @abstractmethod
@@ -105,6 +113,18 @@ class Rollout(ABC):
     def default_workers(self, policy: Policy) -> int:
         """Rollouts to run at a time when the spec sets no `run.workers`."""
         return 1
+
+
+def try_record(seed: int, item: EvalItem, out: Path, policy: Policy, ckpt: ResolvedCkpt | None, **fields) -> dict:
+    """A rollout record (Rollout.run): which try (seed, dir, policy, ckpt, scene), then the episode's `fields`."""
+    return dict(seed=seed, dir=str(out), policy=policy.name, ckpt=ckpt.path if ckpt else None, scene=str(item.scene),
+                **fields)
+
+
+def failed_record(seed: int, item: EvalItem, out: Path, policy: Policy, ckpt: ResolvedCkpt | None, error: str) -> dict:
+    """The record of a try with no verdict (a stack error): no episode ran to its end, `error` says why."""
+    return try_record(seed, item, out, policy, ckpt, episode=None, phases=None, failed_phase=None, reason=None,
+                      passed=False, notes=None, error=error)
 
 
 class Judge(ABC):

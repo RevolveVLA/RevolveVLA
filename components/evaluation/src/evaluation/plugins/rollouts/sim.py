@@ -29,7 +29,7 @@ from revolve_common.sim_session import (REPO, DomainPool, RelaunchPolicy, SimFau
                                         stop_sims)
 
 from ...core.errors import EvalError
-from ...core.interfaces import Rollout
+from ...core.interfaces import Rollout, failed_record, try_record
 from ...core.registry import REGISTRY
 from ...core.sims import sim_prefix
 from ...core.termination import LIMITS
@@ -111,17 +111,16 @@ class SimRollout(Rollout):
     def run(self, item, out, *, seed, runner, policy, ckpt, gui=False):
         out = Path(out).resolve()
         out.mkdir(parents=True, exist_ok=True)
-        base = dict(seed=seed, dir=str(out), policy=policy.name, ckpt=ckpt.path if ckpt else None, scene=str(item.scene))
         try:
             episode = self._episode(item, out, policy, gui)
             res = episode["result"]
-            record = dict(base, episode=episode["episode"], resets=episode["resets"], steps=episode.get("steps"),
-                          phases={p["name"]: p["status"] for p in res["phases"]}, failed_phase=res["failed_phase"],
-                          reason=res["reason"], check=res["check"], passed=bool(res["passed"]), duration_s=res["duration_s"],
-                          bag=res["bag"], result_file=res["result_file"], notes=episode.get("notes"), error=None)
+            record = try_record(seed, item, out, policy, ckpt, episode=episode["episode"], resets=episode["resets"],
+                                steps=episode.get("steps"), phases={p["name"]: p["status"] for p in res["phases"]},
+                                failed_phase=res["failed_phase"], reason=res["reason"], check=res["check"],
+                                passed=bool(res["passed"]), duration_s=res["duration_s"], bag=res["bag"],
+                                result_file=res["result_file"], notes=episode.get("notes"), error=None)
         except Failed as e:
-            record = dict(base, episode=None, phases=None, failed_phase=None, reason=None, passed=False, notes=None,
-                          error=str(e))
+            record = failed_record(seed, item, out, policy, ckpt, str(e))
         (out / "rollout.json").write_text(json.dumps(record))
         return record
 

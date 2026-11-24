@@ -1,13 +1,16 @@
 """The `sim` rollout plugin, the policy client and the oracle's actions (CPU: FakeSession + the client loop in this process; the
 container, ROS and the bag reader are the GPU test's)."""
+import dataclasses
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from datagen.core.interfaces import Config
-from datagen.core.spec import SpecError
+from datagen.core.spec import PluginRef, SpecError
+from datagen.core.spec import parse as parse_train
 
 from evaluation import oracle_actions as O
 from evaluation import rollout_client as C
@@ -21,8 +24,10 @@ from evaluation.plugins.rollouts import sim as S
 from revolve_common.sim_fake import FakeClient, FakeSession
 from revolve_common.sim_session import REPO, DomainPool, SimFault
 
-spec = SimpleNamespace(train=SimpleNamespace(task="open_fridge_door", robot="mobile_panda", raw={"task": "open_fridge_door"}),
-                       out="runs/eval/x")
+TRAIN = parse_train({"task": "open_fridge_door", "robot": "mobile_panda", "out": "runs/datagen/x", "generator": {"plugin": "moveit"},
+                     "randomisers": {"fake_datagen": {"x": [-0.5, 0.5]}}, "splits": {"train": {"target": 1, "pool": {"initial": [0, 2]}}}},
+                    "<train>")
+spec = SimpleNamespace(train=TRAIN, out=str(REPO / "runs/eval/x"))
 smolvla, oracle, expert = (REGISTRY.create("policy", n, spec, {}) for n in ("smolvla", "oracle", "expert"))
 
 
@@ -297,6 +302,32 @@ class Noting(InProcess):
         gen = SimpleNamespace(prepare=lambda *a: None, drive=lambda *a: {"expert": "fake", "notes": self.notes})
         C.play_expert(session.connect(), rollout, gen, rollout, "open_fridge_door", "mobile_panda", reset)
         return 0
+
+
+def test_the_automoma_plan_logs_and_names_its_containers_under_the_eval_out_and_stop_removes_them(tmp_path, monkeypatch):
+    import revolve_common.sim_session as SS
+    from datagen.core.naming import container_prefix
+    from datagen.plugins.automoma import launch
+    seen, stopped = {}, []
+
+    def plan_run(prefix, instance, task, robot, folder, log, timeout_s):         # the plan container, not started
+        seen.update(prefix=prefix, log=log)
+        (folder / "plan.json").write_text(json.dumps({"ok": True}))
+        return 0
+    monkeypatch.setattr(launch, "run", plan_run)
+    monkeypatch.setattr(SS, "stop_sims", lambda prefix: stopped.append(prefix) or 0)
+    out, elsewhere = tmp_path / "ev", tmp_path / "elsewhere"
+    scene = out / "heldout" / "scene_500" / "scene.yaml"
+    scene.parent.mkdir(parents=True)
+    scene.write_text("name: fake\n")
+    elsewhere.mkdir()
+    train = dataclasses.replace(TRAIN, generator=PluginRef("automoma", {}))
+    policy = REGISTRY.create("policy", "expert", SimpleNamespace(train=train, out=str(out)), {})
+    monkeypatch.chdir(elsewhere)
+    assert policy.plan(EvalItem(Config("heldout", 500), scene)).ok
+    assert Path(seen["log"]) == out / "logs" / "scene_500.plan.log" and not any(elsewhere.iterdir())
+    policy.stop()
+    assert stopped == [seen["prefix"]] == [container_prefix(str(out))]           # the plan containers of this eval run
 
 
 @pytest.mark.parametrize("notes", ["seed 3 ok", "error: RuntimeError: grasp lost", "error: no plan"])

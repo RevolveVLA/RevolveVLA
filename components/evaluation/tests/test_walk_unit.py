@@ -10,13 +10,15 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from datagen.core.interfaces import Config
+from datagen.core.interfaces import Config, Result
+from datagen.core.interrupt import Interrupted
 
 from evaluation import cli
 from evaluation.core import results
 from evaluation.core.interfaces import Built, EvalItem, Verdict
 from evaluation.core.spec import RunnerSpec
-from evaluation.core.walk import RetryPolicy, Walk
+from evaluation.core.termination import termination
+from evaluation.core.walk import RetryPolicy, Stopped, Walk
 from evaluation.plugins.sets.heldout import HeldoutSet
 
 import test_cli_unit as T
@@ -56,11 +58,13 @@ def test_retry_policy(tries, rec, passed, want):
 
 # ------------------------------------------------------------------ the walk on stubs
 class Stub:
-    """Rollout + policy + judge in one: `plan[(seed, n-th call for the seed)]` -> record fields; the calls are kept."""
+    """Rollout + policy + judge in one: `script[(seed, n-th call for the seed)]` -> record fields; the calls are kept.
+    `no_plan`: the reason of a failed plan step, or the exception it raises; `plans`: (seed, rollouts run before it)."""
     name, needs_ckpt = "stub", False
 
-    def __init__(self, plan=None, delay=0.0):
-        self.plan, self.delay, self.calls, self.n, self.released, self.stopped = plan or {}, delay, [], {}, [], 0
+    def __init__(self, script=None, delay=0.0, no_plan=None):
+        self.script, self.delay, self.calls, self.n, self.released, self.stopped = script or {}, delay, [], {}, [], 0
+        self.no_plan, self.plans = no_plan, []
 
     def run(self, item, out, *, seed, runner, policy, ckpt, gui=False):
         self.n[seed] = self.n.get(seed, 0) + 1
@@ -68,8 +72,14 @@ class Stub:
         time.sleep(self.delay.get(seed, 0) if isinstance(self.delay, dict) else self.delay)
         out.mkdir(parents=True, exist_ok=True)
         rec = {"passed": True, "phases": {"grasp": "passed"}, "failed_phase": None, "error": None}
-        rec.update(self.plan.get((seed, self.n[seed]), {}))
+        rec.update(self.script.get((seed, self.n[seed]), {}))
         return rec
+
+    def plan(self, item):
+        self.plans.append((item.config.seed, len(self.calls)))
+        if isinstance(self.no_plan, BaseException):
+            raise self.no_plan
+        return Result.fail(self.no_plan) if self.no_plan else Result()
 
     def release(self, item):
         self.released.append(item.config.seed)
@@ -190,7 +200,52 @@ def test_an_abort_stops_the_rollout_calls_the_hook_and_starts_no_second_attempt(
     w = walk(tmp_path, stub, workers=2, abort=lambda: hooked.append(1))
     with pytest.raises(KeyboardInterrupt):
         w.run("s", built(0, 1), 1, {}, boom)
-    assert hooked == [1] and stub.stopped == 1 and sorted(stub.calls) == [(0, "0_r0"), (1, "1_r0")]     # no second attempt of the killed one
+    assert hooked == [1] and stub.stopped == 2 and sorted(stub.calls) == [(0, "0_r0"), (1, "1_r0")]     # no second attempt of the killed one
+    # stopped twice: the rollout and the policy (what its plan step started)
+
+
+# ------------------------------------------------------------------ the policy's plan step
+def test_the_policy_plans_each_config_once_before_its_first_rollout(tmp_path):
+    stub = Stub({(1, 1): FAIL})
+    w = walk(tmp_path, stub)
+    got = run(w, built(0, 1), rollouts=2)
+    assert stub.plans == [(0, 0), (1, 2)] and len(stub.calls) == 5                 # seed 1: 2 rollouts, one retried
+    for k, e in got.items():                                                         # what the rollout plugin leaves
+        for t in e["tries"]:
+            Path(t["dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(t["dir"]) / "rollout.json").write_text(json.dumps(t["record"]))
+    assert run(w, built(0, 1), rollouts=2) == got and len(stub.plans) == 2          # resumed from disk: no plan again
+
+
+def test_a_failed_plan_is_a_stack_error_of_every_try_and_runs_no_rollout(tmp_path):
+    stub = Stub(no_plan="no grasp")
+    got = run(walk(tmp_path, stub, retries=1), built(0), rollouts=2)
+    assert stub.plans == [(0, 0)] and stub.calls == [] and stub.released == [0]
+    for e in got.values():
+        (t,) = e["tries"]                                                            # no retry of a stack error
+        assert not e["passed"] and t["record"]["error"] == "policy stub: no plan for seed 0: no grasp"
+        assert termination(t["record"]) == "stack_error" and results.failure(t) == results.ERROR
+
+
+def test_a_plan_step_that_raises_is_a_failed_plan_and_an_interrupt_stops_the_run(tmp_path):
+    got = run(walk(tmp_path, Stub(no_plan=OSError("read-only file system"))), built(0))
+    assert got["0_r0"]["tries"][0]["record"]["error"].endswith("no plan for seed 0: OSError: read-only file system")
+    stub = Stub(no_plan=Interrupted(15))
+    with pytest.raises(Interrupted):
+        run(walk(tmp_path / "b", stub), built(0, 1))
+    assert stub.calls == [] and stub.stopped == 2
+
+
+def test_an_abort_while_the_plan_step_runs_records_no_try(tmp_path):
+    class Aborted(Stub):
+        def plan(self, item):
+            w.stopping.set()                                        # the abort removed the plan container
+            return Result.fail("the plan container exited with 137")
+    stub, got = Aborted(), {}
+    w = walk(tmp_path, stub)
+    with pytest.raises(Stopped):
+        w.run("s", built(0), 1, {}, got.__setitem__)
+    assert got == {} and stub.calls == []
 
 
 # ------------------------------------------------------------------ results + pipeline

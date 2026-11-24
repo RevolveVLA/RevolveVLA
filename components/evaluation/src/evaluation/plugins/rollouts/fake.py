@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import time
 
-from ...core.interfaces import Rollout
+from ...core.interfaces import Rollout, try_record
 from ...core.registry import REGISTRY
 
 PHASES = ("approach", "grasp", "open")
@@ -40,9 +40,9 @@ class FakeRollout(Rollout):
             reached = reached and p != failed
         end = end or ("success" if failed is None else "timeout_s")
         error = ERRORS.get(end)
-        record = dict(seed=seed, dir=str(out), policy=policy.name, ckpt=ckpt.path if ckpt else None, scene=str(item.scene),
-                      episode=None, phases=None if error else status, failed_phase=failed,
-                      reason=None if error or end == "success" else end, passed=failed is None and not error, error=error)
+        record = try_record(seed, item, out, policy, ckpt, episode=None, phases=None if error else status,
+                            failed_phase=failed, reason=None if error or end == "success" else end,
+                            passed=failed is None and not error, error=error)
         (out / "rollout.json").write_text(json.dumps(record))
         return record
 

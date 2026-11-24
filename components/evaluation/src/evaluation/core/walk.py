@@ -7,9 +7,14 @@ judged one by one.
 `RetryPolicy` is the only second-attempt mechanism (the seam a later recovery component replaces): after a try the judge
 fails, the policy runs again from scratch (the plugin resets the sim: a new episode, no state is restored). A try without
 a verdict (a stack error, not the policy's failure) is run once more. A try whose dir already holds a verdict
-(rollout.json) is kept, so a killed run resumes inside an item."""
+(rollout.json) is kept, so a killed run resumes inside an item.
+
+Before a config's first rollout that runs, the policy's host-side `plan` runs once (the expert's generator plan step, as
+datagen's pipeline runs it before the runner); a failed plan makes every try of the config a stack error with its reason,
+and no rollout of it runs."""
 from __future__ import annotations
 
+import functools
 import json
 import threading
 import time
@@ -18,9 +23,11 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from datagen.core import pool
+from datagen.core.interfaces import Result
+from datagen.core.interrupt import Interrupted
 
 from .errors import EvalError
-from .interfaces import Built, EvalItem, Judge, Policy, ResolvedCkpt, Rollout, Verdict
+from .interfaces import Built, EvalItem, Judge, Policy, ResolvedCkpt, Rollout, Verdict, failed_record
 from .spec import RunnerSpec
 from .termination import termination
 
@@ -87,21 +94,23 @@ class Walk:
     def _abort(self):
         self.stopping.set()                 # running workers start no retry / second attempt
         self.rollout.stop()
+        self.policy.stop()                  # what its plan step started
         if self.hook:
             self.hook()
 
     def _config(self, name: str, item: EvalItem, indices: Sequence[int], progress: Progress) -> list[dict]:
         """The entries of the config's pending rollouts, in order."""
+        plan = functools.cache(lambda: self._plan(item))       # once, before the config's first rollout that runs
         try:
-            return [self._item(name, item, i, progress) for i in indices]
+            return [self._item(name, item, i, progress, plan) for i in indices]
         finally:
             self.rollout.release(item)
 
-    def _item(self, name: str, item: EvalItem, i: int, progress: Progress) -> dict:
+    def _item(self, name: str, item: EvalItem, i: int, progress: Progress, plan: Callable[[], Result]) -> dict:
         k, here, tries = key(item, i), self.out / name / key(item, i), []
         progress.update(k, "running")
         while True:
-            record, verdict = self._try(item, here)
+            record, verdict = self._try(item, here, plan)
             tries.append({"dir": str(here), "passed": verdict.passed, "detail": dict(verdict.detail),
                           "termination": termination(record), "record": record})
             if tries[0] is tries[-1]:
@@ -116,11 +125,33 @@ class Walk:
                             else f"ERROR {t['record']['error']}") for j, t in enumerate(tries)))
         return {"seed": item.config.seed, "passed": verdict.passed, "tries": tries}
 
-    def _try(self, item: EvalItem, here: Path) -> tuple[dict, Verdict]:
+    def _plan(self, item: EvalItem) -> Result:
+        """The policy's plan of the config. A plan step that raises (a datagen error, an unwritable log) is a failed plan of
+        this config, not the end of the run; an interrupt, or an abort while it ran, stops the run."""
+        try:
+            made = self.policy.plan(item)
+        except Interrupted:
+            raise
+        except Exception as e:
+            made = Result.fail(f"{type(e).__name__}: {e}")
+        if self.stopping.is_set():
+            raise Stopped("aborted")
+        return made
+
+    def _no_plan(self, item: EvalItem, here: Path, reason: str) -> dict:
+        """The record of a try that did not run: the policy has no plan for its config (a stack error)."""
+        seed = item.config.seed
+        return failed_record(seed, item, here, self.policy, self.ckpt,
+                             f"policy {self.policy.name}: no plan for seed {seed}: {reason}")
+
+    def _try(self, item: EvalItem, here: Path, plan: Callable[[], Result]) -> tuple[dict, Verdict]:
         record = self._kept(here)
         for attempt in range(1, STACK_ATTEMPTS + 1) if record is None else ():
             if self.stopping.is_set():
                 raise Stopped("aborted")
+            if not (made := plan()).ok:
+                record = self._no_plan(item, here, made.reason)
+                break
             record = self.rollout.run(item, here, seed=item.config.seed, runner=self.runner, policy=self.policy,
                                       ckpt=self.ckpt, gui=self.gui)
             if not record.get("error"):

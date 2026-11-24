@@ -36,6 +36,7 @@ def build_plugins(spec: EvalSpec, stages) -> PluginSet:
     return p
 
 
+
 def with_run(spec: EvalSpec, a) -> EvalSpec:
     """The spec with the command line's `--workers` / `--gui` / `--headless` over its `run:` block (not in the hash)."""
     run = dataclasses.replace(spec.run, **{**({"workers": a.workers} if a.workers else {}),
@@ -43,7 +44,7 @@ def with_run(spec: EvalSpec, a) -> EvalSpec:
     return dataclasses.replace(spec, run=run)
 
 
-def main(argv=None, root: Path | None = None) -> int:
+def main(argv: list[str] | None, root: Path) -> int:
     ap = argparse.ArgumentParser(prog="revolve evaluate", description=__doc__.split("\n\n")[0])
     ap.add_argument("spec")
     ap.add_argument("stage", nargs="?", default="all", choices=(*STAGES, "all"))
@@ -59,11 +60,9 @@ def main(argv=None, root: Path | None = None) -> int:
     if a.workers is not None and a.workers < 1:
         ap.error("--workers must be >= 1")
     stages = STAGES if a.stage == "all" else (a.stage,)
-    root = root or Path.cwd()
     try:
         spec = with_run(load(a.spec, root), a)
-        out = Path(spec.out) if Path(spec.out).is_absolute() else root / spec.out
-        pipeline = Pipeline(spec, PluginSet() if a.dry_run else build_plugins(spec, stages), out, a.dry_run,
+        pipeline = Pipeline(spec, PluginSet() if a.dry_run else build_plugins(spec, stages), Path(spec.out), a.dry_run,
                             abort=lambda: stop_jobs(spec))
         with interruptible():
             return 0 if pipeline.run(stages, a.set) else 1

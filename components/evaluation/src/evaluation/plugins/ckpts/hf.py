@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from ...core import sets
 from ...core.errors import EvalError
 from ...core.interfaces import CkptSource, ResolvedCkpt
 from ...core.registry import REGISTRY
@@ -33,8 +32,8 @@ class HfCkpt(CkptSource):
         if ".." in Path(self.subfolder).parts:
             raise EvalError(f"ckpt hf: subfolder {self.subfolder!r} must stay inside the repo")
 
-    def resolve(self, out):
-        root = sets.repo_root(self.spec, out)
+    def resolve(self):
+        root = self.spec.root
         commit = self.revision if SHA.fullmatch(self.revision) else self._commit()
         cache = root / "runs" / "ckpt_cache" / "hf" / self.repo.replace("/", "__") / commit
         done = cache / f".complete_{self.subfolder.replace('/', '__') or 'all'}"

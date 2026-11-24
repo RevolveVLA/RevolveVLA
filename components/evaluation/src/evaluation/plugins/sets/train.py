@@ -17,7 +17,7 @@ class TrainSet(EvalSet):
         self.spec = spec
 
     def build(self, set_spec, out, workers, abort=None):
-        training = sets.Training.load(self.spec, sets.repo_root(self.spec, out))
+        training = sets.Training.load(self.spec)
         training.need_manifest(f"set {set_spec.name!r} (from: {set_spec.source})")
         entries = sets.spread(training.usable(set_spec.source), set_spec.count)
         if len(entries) < set_spec.count:

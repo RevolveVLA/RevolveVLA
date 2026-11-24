@@ -21,13 +21,6 @@ from .registry import REGISTRY
 from .spec import EvalSpec, SetSpec
 
 
-def repo_root(spec: EvalSpec, out: Path) -> Path:
-    """What the relative paths of the spec (`out`, `train_manifest`) are relative to: the CLI's root, recovered from the
-    resolved `out`."""
-    p = Path(spec.out)
-    return Path.cwd() if p.is_absolute() else out.parents[len(p.parts) - 1]
-
-
 class Training:
     def __init__(self, spec: DatagenSpec, path: Path, data: Mapping | None = None, episodes: Mapping | None = None):
         """data: the training state (None when it does not exist: sampled-only); episodes: its recorded ones by seed."""
@@ -35,8 +28,8 @@ class Training:
         self.episodes = episodes or {}
 
     @classmethod
-    def load(cls, spec: EvalSpec, root: Path) -> Training:
-        run = REGISTRY.create("training", spec.training.plugin, spec, spec.training.params).load(root)
+    def load(cls, spec: EvalSpec) -> Training:
+        run = REGISTRY.create("training", spec.training.plugin, spec, spec.training.params).load(spec.root)
         return cls(spec.train, run.path, run.data, run.episodes)
 
     @property

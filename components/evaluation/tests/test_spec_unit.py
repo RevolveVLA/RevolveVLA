@@ -56,6 +56,8 @@ def test_values_and_defaults(root):
     assert spec.runner == S.RunnerSpec(21, 0.0) and spec.run == S.RunSpec(None, True)
     bare = S.parse({"train": "train.yaml", "out": "o", "sets": {"h": {"count": 1, "pool": {"initial": [100, 100]}}}}, "e", root)
     assert (bare.rollouts, bare.retries, bare.ckpt, bare.judge.plugin, bare.policy.plugin) == (1, 0, None, "c0", "smolvla")
+    assert bare.out == str(root / "o") and bare.root == root                       # `out` is resolved against the root
+    assert S.parse({**RAW, "out": str(root / "abs")}, "e", root).out == str(root / "abs")
 
 
 def test_judge_criterion_and_params(root):
@@ -117,7 +119,7 @@ def test_the_default_hash_is_as_before_the_aggregate_field(root):
     import hashlib, json
     spec = parse(root)
     d = dataclasses.asdict(spec) | {"train": spec.train.hash}
-    d.pop("out"), d.pop("run")
+    d.pop("out"), d.pop("run"), d.pop("root")
     assert "aggregate" in d["runner"]
     del d["runner"]["aggregate"]
     assert spec.hash == hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
@@ -174,4 +176,4 @@ def test_narrower_randomisers_are_kept_and_the_unrecorded_training_pool_may_be_r
 def test_unreadable_yaml(tmp_path):
     (tmp_path / "bad.yaml").write_text("a: [")
     with pytest.raises(SpecError, match="cannot read"):
-        S.load(tmp_path / "bad.yaml")
+        S.load(tmp_path / "bad.yaml", tmp_path)

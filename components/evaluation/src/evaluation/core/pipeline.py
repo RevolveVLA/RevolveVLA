@@ -16,7 +16,6 @@ from .errors import EvalError
 from .interfaces import Built, CkptSource, EvalSet, Judge, Policy, Rollout
 from .results import Results
 from .runner import check_chunk_size
-from .sets import repo_root
 from .spec import EvalSpec
 from .task import load_task
 from .termination import rollout_policy
@@ -90,7 +89,7 @@ class Pipeline:
         workers = self.workers if s.run.workers or self.gui else "by free GPU memory"
         say(f"workers: {workers}, {'headless' if s.run.headless else 'gui'}")
         say("rollout limits: " + ", ".join(f"{k} {v}" for k, v in rollout_policy(
-            load_task(s.train.task, repo_root(s, self.out)), s.rollout.params).items()))
+            load_task(s.train.task, s.root), s.rollout.params).items()))
 
     # ---------------------------------------------------------------- stages
     def _build(self, name: str) -> Built:
@@ -117,7 +116,7 @@ class Pipeline:
         p, s = self.plugins, self.spec
         if p.policy.needs_ckpt and s.ckpt is None:
             raise PipelineError(f"policy {s.policy.plugin!r} needs a `ckpt:`")
-        ckpt = p.ckpt.resolve(self.out) if p.ckpt and p.policy.needs_ckpt else None
+        ckpt = p.ckpt.resolve() if p.ckpt and p.policy.needs_ckpt else None
         if s.runner.warning:
             self.log(f"warning: {s.runner.warning}")
         chunk_size = check_chunk_size(s.runner, ckpt)
@@ -126,7 +125,7 @@ class Pipeline:
                                        "chunk_size_threshold": r.chunk_size_threshold, "aggregate": r.aggregate,
                                        "ckpt_chunk_size": chunk_size, "text": r.describe()}
         self.results.data["ckpt"] = ckpt and {"path": ckpt.path, "origin": ckpt.origin}
-        task = load_task(s.train.task, repo_root(s, self.out))
+        task = load_task(s.train.task, s.root)
         policy = rollout_policy(task, s.rollout.params)
         walk = Walk(p.rollout, p.policy, p.judge, RetryPolicy(s.retries), s.runner, ckpt, task, self.out,
                     self.rollout_workers(), self.gui, self.log, self.abort)

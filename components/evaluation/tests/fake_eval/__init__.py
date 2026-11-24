@@ -22,10 +22,10 @@ def logged(line):
 @REGISTRY.register("ckpt", "fake_eval")
 class FakeCkpt(CkptSource):
     def __init__(self, spec, params):
-        self.params = params
+        self.spec, self.params = spec, params
 
-    def resolve(self, out):
-        return ResolvedCkpt(str(out / "ckpt"), f"fake {self.params.get('tag', '')}".strip())
+    def resolve(self):
+        return ResolvedCkpt(str(Path(self.spec.out) / "ckpt"), f"fake {self.params.get('tag', '')}".strip())
 
 
 @REGISTRY.register("training", "fake_eval")

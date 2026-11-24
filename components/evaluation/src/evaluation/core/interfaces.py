@@ -65,8 +65,8 @@ class TrainingSource(ABC):
 
 class CkptSource(ABC):
     @abstractmethod
-    def resolve(self, out: Path) -> ResolvedCkpt:
-        """Make the checkpoint available (download, ...) under `out` / runs/ and say where it is."""
+    def resolve(self) -> ResolvedCkpt:
+        """Make the checkpoint available (download, ...) under the spec's root / runs/ and say where it is."""
 
 
 class EvalSet(ABC):

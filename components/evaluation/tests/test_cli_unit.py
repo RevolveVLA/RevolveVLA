@@ -1,6 +1,7 @@
 """cli.py + core/pipeline.py on fake plugins (CPU): dry-run, stages, resume, exit codes, imports."""
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -190,3 +191,18 @@ def test_stop_jobs_removes_the_runs_containers_through_common(tmp_path, monkeypa
     cli.stop_jobs(spec)
     assert seen == [sim_prefix(spec)] and sim_prefix(spec).startswith("ev-") and "removed 2 container(s)" in capsys.readouterr().err
     assert "datagen.containers" not in sys.modules
+
+
+def test_the_sim_prefix_names_the_resolved_out(tmp_path):
+    from evaluation.core.sims import sim_prefix
+
+    def prefix(root, spec=SPEC):
+        root.mkdir(exist_ok=True)
+        (root / "train.yaml").write_text(yaml.safe_dump(TRAIN))
+        (root / "spec.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
+        return sim_prefix(cli.load(str(root / "spec.yaml"), root))
+    a, b = tmp_path / "a", tmp_path / "b"
+    assert prefix(a) != prefix(b)                                   # one spec text, its relative out under two roots
+    assert prefix(a) == prefix(a)
+    assert prefix(b, SPEC | {"out": str(b / "run")}) == prefix(b)    # the same out, written absolute
+    assert all(re.fullmatch(r"ev-[0-9a-f]{6}", prefix(r)) for r in (a, b))

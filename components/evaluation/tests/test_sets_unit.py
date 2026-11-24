@@ -129,7 +129,7 @@ def test_a_narrower_subrange_is_drawn_from_but_distance_is_measured_in_the_train
     spec = make(root, {"heldout": HELDOUT | {"count": 6, "randomisers": narrow, "min_distance": {"value": 0.3}}})
     training_state(spec, root, [(0, 0.0, None), (1, 0.2, None), (2, -0.3, None)])
     built = build(spec, root)
-    train = sets.Training.load(spec, root).configs("train")
+    train = sets.Training.load(spec).configs("train")
     dims = spec.train.dims()
     assert all(-0.1 <= i.config.values["fake_datagen.x"] <= 0.1 for i in built.items)
     # x spans only 0.2 of its training range of 1.0, so the 0.3 apart is reached through y (range 1.0): the draw, in

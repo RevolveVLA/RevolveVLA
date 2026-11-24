@@ -24,6 +24,8 @@
                                      episodes of producer manifests -> one LeRobot dataset, or datasets merged
   ./revolve evaluate <spec.yaml> [sample|check|rollout|report|all] [--set S] [--dry-run] [--workers N] [--gui]
                                      evaluation pipeline (spec: specs/eval/, points at a training datagen spec)
+  ./revolve recover <spec.yaml> [collect|run|check|all] [--dry-run] [--workers N] [--gui|--headless]
+                                     phase-wise recovery of a finished evaluation run (spec: specs/recovery/)
   ./revolve validate [spec.yaml ...] [--robot R] [--no-assets]   load and validate specs (default: every scene,
                                      robot and task under specs/, and tasks/sanity.yaml; or scene instance files,
                                      components/simulator/README.md), against the model SDFs in the scene's asset
@@ -262,6 +264,12 @@ def cmd_evaluate(args):
     return cli.main(args, root=REPO)
 
 
+def cmd_recover(args):
+    sys.path[:0] = [str(REPO / "components" / "datagen" / "src"), str(REPO / "components" / "recovery" / "src")]
+    from recovery import cli
+    return cli.main(args, root=REPO)
+
+
 def main():
     reexec_in_venv()
     if sys.argv[1:2] == ["datagen"]:             # its own parser: argparse's REMAINDER rejects a leading --option
@@ -270,6 +278,8 @@ def main():
         return cmd_evaluate(sys.argv[2:])
     if sys.argv[1:2] == ["dataset"]:             # same: its parser is the entrypoint's, in the image
         return cmd_dataset(sys.argv[2:])
+    if sys.argv[1:2] == ["recover"]:             # same
+        return cmd_recover(sys.argv[2:])
     ap = argparse.ArgumentParser(prog="revolve", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -301,6 +311,8 @@ def main():
                                            help="convert --manifest M ... --turn K --out D | merge --out D DATASET...")
     sub.add_parser("evaluate").add_argument("evaluate_args", nargs=argparse.REMAINDER,
                                             help="<spec.yaml> [stage] [--set S] [--dry-run] [--workers N] [--gui]")
+    sub.add_parser("recover").add_argument("recover_args", nargs=argparse.REMAINDER,
+                                           help="<spec.yaml> [stage] [--dry-run] [--workers N] [--gui]")
     v = sub.add_parser("validate")
     v.add_argument("spec", nargs="*")
     v.add_argument("--robot", help="also check the tasks and the scenes' robot_start with this robot "

@@ -1,6 +1,5 @@
 """cli.py + core/pipeline.py on fake plugins (CPU): dry-run, stages, resume, exit codes, imports."""
 import json
-import os
 import re
 import subprocess
 import sys

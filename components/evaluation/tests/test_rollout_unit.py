@@ -1,6 +1,5 @@
 """plugins/rollouts/fake and plugins/policies (CPU, no sim)."""
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

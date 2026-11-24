@@ -3,7 +3,6 @@ scene.yaml per seed, datagen's fake validator, tiny hand-written training states
 import copy
 import json
 import time
-from pathlib import Path
 
 import fake_datagen
 import pytest

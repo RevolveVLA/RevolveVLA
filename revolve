@@ -23,6 +23,7 @@
                                      dataset jobs in the dataset image (components/dataset/README.md): the passed
                                      episodes of producer manifests -> one LeRobot dataset, or datasets merged
   ./revolve evaluate <spec.yaml> [sample|check|rollout|report|all] [--set S] [--dry-run] [--workers N] [--gui]
+  ./revolve evaluate <spec.yaml> [sample|check|rollout|recover|report|all] [--set S] [--dry-run] [--workers N] [--gui]
                                      evaluation pipeline (spec: specs/eval/, points at a training datagen spec)
   ./revolve recover <spec.yaml> [collect|run|check|live|all] [--dry-run] [--workers N] [--gui|--headless]
                                      phase-wise recovery of a finished evaluation run, or a live recorder (DAgger) over an
@@ -263,7 +264,7 @@ def cmd_dataset(args):
 
 
 def cmd_evaluate(args):
-    sys.path[:0] = [str(REPO / "components" / "datagen" / "src"), str(REPO / "components" / "evaluation" / "src")]
+    sys.path[:0] = [str(REPO / "components" / c / "src") for c in ("datagen", "evaluation", "recovery")]    # recovery: `recovery:` coupling
     from evaluation import cli
     return cli.main(args, root=REPO)
 

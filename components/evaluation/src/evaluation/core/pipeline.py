@@ -3,7 +3,8 @@
 `sample` builds every eval set (configs + start dirs, resumable), `check` reports the sets' checks, `rollout` walks each
 set's configs x `rollouts` (core/walk.py: parallel, retries, resume) and judges every try, `report` writes report.md.
 Stages that need a built set build it (idempotent), so each can run alone. Everything is kept in `<out>/results.json`
-(core/results.py), saved after every rollout, so a killed run resumes; a changed spec hash refuses an existing `out`.
+(core/results.py), saved after every rollout, so a killed run resumes; a changed spec hash refuses an existing `out`, and
+so does a checkpoint whose resolved origin differs from the one its rollouts were made with (new contents at the same path).
 Layout: `<out>/<set>/<seed>_r<i>/` (+ `retry_<j>/`). `abort` stops what the sample and rollout stages started (docker jobs)
 when the run is interrupted."""
 from __future__ import annotations
@@ -117,6 +118,7 @@ class Pipeline:
         if p.policy.needs_ckpt and s.ckpt is None:
             raise PipelineError(f"policy {s.policy.plugin!r} needs a `ckpt:`")
         ckpt = p.ckpt.resolve() if p.ckpt and p.policy.needs_ckpt else None
+        self.results.keep_ckpt(ckpt and {"path": ckpt.path, "origin": ckpt.origin})
         if s.runner.warning:
             self.log(f"warning: {s.runner.warning}")
         chunk_size = check_chunk_size(s.runner, ckpt)
@@ -124,7 +126,6 @@ class Pipeline:
         self.results.data["runner"] = {"n_action_steps": r.n_action_steps, "actions_per_chunk": r.actions_per_chunk,
                                        "chunk_size_threshold": r.chunk_size_threshold, "aggregate": r.aggregate,
                                        "ckpt_chunk_size": chunk_size, "text": r.describe()}
-        self.results.data["ckpt"] = ckpt and {"path": ckpt.path, "origin": ckpt.origin}
         task = load_task(s.train.task, s.root)
         policy = rollout_policy(task, s.rollout.params)
         walk = Walk(p.rollout, p.policy, p.judge, RetryPolicy(s.retries), s.runner, ckpt, task, self.out,

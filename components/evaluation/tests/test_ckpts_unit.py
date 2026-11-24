@@ -1,4 +1,5 @@
 """plugins/ckpts (local, hf) on tiny fake checkpoint dirs and a fake huggingface_hub module (CPU, no network)."""
+import hashlib
 import json
 import os
 import subprocess
@@ -52,6 +53,7 @@ def test_local_resolves_a_ckpt_under_runs(spec, root):
     r = LocalCkpt(spec, {"path": "runs/ckpts/c"}).resolve()
     assert r.path == str(root / "runs" / "ckpts" / "c")
     assert r.origin["source"] == "local" and r.origin["path"] == "runs/ckpts/c" and r.origin["model_bytes"] == 7
+    assert r.origin["model_sha256"] == hashlib.sha256(b"weights").hexdigest()
     assert len(r.origin["config_sha256"]) == 64
 
 

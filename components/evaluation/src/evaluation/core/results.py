@@ -4,7 +4,8 @@ their tries, plus the metrics derived from them) and `<out>/report.md`.
 A rollout entry is `{seed, passed, tries: [{dir, passed, detail, termination, record}]}`: `passed` = the last try's
 judge verdict, a try's `record` = the rollout plugin's record (the evaluator's verdict: phases, failed_phase, reason), `detail` =
 the judge's, `termination` = why the episode ended (core/termination.py). A set's `rollout_policy` = the limits that applied. The file is
-written atomically after every committed rollout; a different spec hash refuses an existing file."""
+written atomically after every committed rollout; a different spec hash refuses an existing file, and so does a checkpoint
+whose resolved origin differs from the one its rollouts were made with."""
 from __future__ import annotations
 
 import json
@@ -74,6 +75,18 @@ class Results:
             raise ResultsError(f"{path.parent} holds the results of another spec (hash {data['spec_hash']}, this one "
                                f"{spec_hash}): use another `out` or delete it")
         return cls(path, data)
+
+    def keep_ckpt(self, ckpt: Mapping | None):
+        """Record the resolved checkpoint (`{path, origin}`, None without one); refuse one whose origin differs from the one
+        the rollouts here were made with (the spec hash covers the ckpt params, not what is at the path)."""
+        old = self.data.get("ckpt")
+        if old and old["origin"] != ckpt["origin"]:                  # a ckpt -> none changes the spec hash: refused in open
+            was, now = old["origin"], ckpt["origin"]
+            diff = "; ".join(f"{k}: {was.get(k, 'none')} here, {now.get(k, 'none')} now"
+                             for k in sorted(was.keys() | now.keys()) if was.get(k) != now.get(k))
+            raise ResultsError(f"{self.path.parent} holds the rollouts of a checkpoint with another origin ({diff}): "
+                               "use another `out` or delete it")
+        self.data["ckpt"] = ckpt
 
     def set(self, name: str) -> dict:
         return self.data["sets"].setdefault(name, {})

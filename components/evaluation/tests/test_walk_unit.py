@@ -278,6 +278,23 @@ def test_a_changed_spec_hash_refuses_the_results(tmp_path):
         results.Results.open(tmp_path / "r.json", "bbb")
 
 
+def test_a_checkpoint_with_another_origin_refuses_the_results(tmp_path):
+    r = results.Results.open(tmp_path / "r.json", "aaa")
+    r.keep_ckpt({"path": "c", "origin": {"config_sha256": "same", "model_sha256": "1"}})
+    r.keep_ckpt({"path": "c", "origin": {"config_sha256": "same", "model_sha256": "1"}})   # the same again: kept
+    with pytest.raises(results.ResultsError, match="another origin") as e:
+        r.keep_ckpt({"path": "c", "origin": {"config_sha256": "same", "model_sha256": "2"}})
+    assert "model_sha256: 1 here, 2 now" in str(e.value) and "same" not in str(e.value)    # only what differs
+    assert r.data["ckpt"]["origin"] == {"config_sha256": "same", "model_sha256": "1"}
+
+
+def test_an_origin_recorded_without_a_key_names_the_missing_key(tmp_path):
+    r = results.Results.open(tmp_path / "r.json", "aaa")
+    r.keep_ckpt({"path": "c", "origin": {"config_sha256": "same"}})                # an out from before model_sha256
+    with pytest.raises(results.ResultsError, match="model_sha256: none here, 2 now"):
+        r.keep_ckpt({"path": "c", "origin": {"config_sha256": "same", "model_sha256": "2"}})
+
+
 def test_unset_workers_use_the_rollout_plugins_default(tmp_path, monkeypatch):
     from evaluation.core.pipeline import Pipeline
     from evaluation.plugins.rollouts.fake import FakeRollout

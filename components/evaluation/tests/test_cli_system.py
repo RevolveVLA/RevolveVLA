@@ -308,6 +308,29 @@ def test_a_changed_spec_refuses_the_existing_out_and_run_does_not_matter(root):
     assert evaluate(root, "all", spec=spec_of(root, run={"workers": 2}))[0] == 0
 
 
+def test_a_checkpoint_with_new_contents_at_the_same_path_refuses_the_out(root):
+    training_manifest(root)
+    assert evaluate(root, "rollout")[0] == 0
+    origin, n, ck = results(root)["ckpt"]["origin"], len(calls(root)), root / "runs" / "ckpts" / "c"
+    config = json.loads((ck / "config.json").read_text())
+    for name, new in (("model.safetensors", b"\1" * 16),                       # retrained: same config.json, same size
+                      ("config.json", json.dumps(config | {"chunk_size": 64}).encode())):
+        old = (ck / name).read_bytes()
+        (ck / name).write_bytes(new)
+        rc, _, err = evaluate(root, "rollout")
+        assert rc == 1 and "another origin" in err and "Traceback" not in err, (name, err)
+        assert len(calls(root)) == n and results(root)["ckpt"]["origin"] == origin   # nothing ran, run 1's ckpt kept
+        (ck / name).write_bytes(old)
+    assert evaluate(root, "rollout")[0] == 0 and len(calls(root)) == n            # the same checkpoint resumes
+
+
+def test_a_checkpoint_changed_before_any_rollout_is_not_refused(root):
+    training_manifest(root)
+    assert evaluate(root, "sample")[0] == 0
+    (root / "runs" / "ckpts" / "c" / "model.safetensors").write_bytes(b"\1" * 16)
+    assert evaluate(root, "rollout")[0] == 0 and calls(root)
+
+
 def test_a_served_checkpoint_is_blocked_on_the_sim_rollout(root):
     training_manifest(root)
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, rollout={"plugin": "sim"}))      # policy smolvla

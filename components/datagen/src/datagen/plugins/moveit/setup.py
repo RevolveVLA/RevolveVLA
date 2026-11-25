@@ -82,5 +82,5 @@ def build(client, instance, task: str, robot: str, repo: Path) -> Setup:
     io = RobotIO(client, robot, kw["world"], kw["case"], (kw["handle"].model, kw["articulation"][0]))
     frames = kw["robot"].frames
     planner = ArmPlanner(repo, robot, robot_description(client), kw["case"]["group"], frames["tcp"], frames["base"],
-                         f"datagen_moveit_{robot}")
+                         f"datagen_moveit_{robot}", io.follow)
     return Setup(io=io, planner=planner, **kw)

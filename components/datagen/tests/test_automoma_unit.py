@@ -294,6 +294,59 @@ def test_drive_without_a_plan_ends_the_try_with_a_note(gen, tmp_path):
     assert out == {"expert": generator.EXPERT, "notes": "error: no plan"}
 
 
+# ------------------------------------------------------------------ automoma shares RobotIO with the moveit expert
+def plan_json(folder):
+    series = {"base": [[0, 0, 0]] * 3, "arm": [[0.0] * 7] * 3, "hand": [[0.04]] * 3, "rate_hz": 30, "base_accel": 1.0}
+    (folder / "plan.json").write_text(json.dumps({"ok": True, **series, "report": {"events": []}}))
+
+
+class IoSpy:
+    """RobotIO's calls the automoma path makes, recorded."""
+    case = {"arm_controller": "arm_ctl", "hand_controller": "hand_ctl", "arm_joints": ["j"], "hand_joint": "f"}
+
+    def __init__(self):
+        self.calls = []
+
+    def begin_episode(self, stream=True):
+        self.calls.append(("begin", stream))
+
+    def end_episode(self):
+        self.calls.append(("end",))
+
+    def twist(self, v):
+        self.calls.append(("twist", tuple(v)))
+
+
+def test_automoma_starts_its_episode_without_the_moveit_stream(gen, tmp_path, monkeypatch):
+    # the stream thread of RobotIO would publish holds on the topics the streamer publishes on: interleaved commands
+    from datagen.plugins.automoma import execute
+    path = scene(tmp_path)
+    plan_json(path.parent)
+    gen.io = IoSpy()
+    monkeypatch.setattr(execute, "Streamer", lambda io, plan: type("S", (), {"run": lambda self: io.calls.append(("run",))})())
+    assert gen.drive(None, path, "open_fridge_door", "mobile_panda")["expert"] == generator.EXPERT
+    assert gen.io.calls == [("begin", False), ("run",)]
+
+
+def test_the_streamer_ends_the_episode_when_it_is_over_or_fails(tmp_path, monkeypatch):
+    import fake_ros
+    from datagen.plugins.automoma import execute
+    from datagen.plugins.moveit.robot_io import EpisodeOver
+    fake_ros.install(monkeypatch)
+    io = IoSpy()
+    io.node = fake_ros.FakeClient().node
+    plan = {"base": [[0, 0, 0]] * 3, "arm": [[0.0]] * 3, "hand": [[0.04]] * 3, "rate_hz": 30, "base_accel": 1.0}
+    for error in (EpisodeOver(), RuntimeError("boom")):
+        io.calls.clear()
+        monkeypatch.setattr(execute.Streamer, "stream", lambda self, e=error: (_ for _ in ()).throw(e))
+        if isinstance(error, EpisodeOver):
+            execute.Streamer(io, plan).run()
+        else:
+            with pytest.raises(RuntimeError):
+                execute.Streamer(io, plan).run()
+        assert io.calls[-1] == ("end",) and ("twist", (0.0, 0.0, 0.0)) in io.calls          # zero twists, then the end
+
+
 # ------------------------------------------------------------------ the pipeline's plan hook
 RAW = {"task": "t", "robot": "r", "out": "unused", "generator": {"plugin": "fake_datagen"}, "runner": {"plugin": "fake"},
        "splits": {"train": {"target": 2, "pool": {"initial": [0, 1], "replacement": [2, 5]}}}}

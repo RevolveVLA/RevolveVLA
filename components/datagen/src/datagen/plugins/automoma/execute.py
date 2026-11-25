@@ -49,6 +49,7 @@ class Streamer:
         finally:
             for _ in range(5):
                 io.twist((0.0, 0.0, 0.0))
+            io.end_episode()
 
     def stream(self) -> None:
         io, dt, n = self.io, 1.0 / self.rate, len(self.base)

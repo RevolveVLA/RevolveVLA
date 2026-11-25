@@ -74,7 +74,7 @@ class AutoMoma(Generator):
         plan = read_plan(Path(instance).parent)
         if not plan or not plan["ok"]:
             return {"expert": EXPERT, "notes": "error: no plan"}
-        self.io.begin_episode()
+        self.io.begin_episode(stream=False)          # the streamer publishes itself
         try:
             Streamer(self.io, plan).run()
             notes = json.dumps(plan["report"]["events"])

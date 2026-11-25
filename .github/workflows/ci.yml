@@ -21,3 +21,56 @@ jobs:
         run: ruff check --select E9,F63,F7,F82 --exclude ThirdParty . revolve
       - name: Validate the specs (names and syntax; the assets are not in git)
         run: ./revolve validate --no-assets
+
+  # Host-only tests of the datagen -> dataset -> training -> evaluation chain: no Docker, no GPU, no assets.
+  # Each component runs in its own job so they run in parallel; the venv comes from the uv cache.
+  # Left out on purpose:
+  #   manager and tests/integration: they fail on main today and need the images.
+  #   recovery: out of scope for this wave.
+  #   every `gpu` test, dataset's real conversions (the image), the simulator tests that start a container.
+  #   training: test_training.py (Docker and GPU; it also fails at import until launch.py loads the simulator
+  #     launcher from its new place), and two unit tests that hit the same import (test_container_docker_cannot_start_is_removed,
+  #     test_gpu_machine_host_from_env). Drop the two --deselect lines once launch.py imports.
+  # -rs prints the reason of every skipped test (for example the ones that need assets/).
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: common
+            run: ./revolve test common -- -rs
+          - name: datagen
+            run: ./revolve test datagen -- -rs
+          - name: dataset
+            run: ./revolve test dataset -- -k unit -rs
+          - name: evaluation
+            run: ./revolve test evaluation -- -rs
+          - name: training
+            run: >-
+              ./revolve test training --
+              --ignore=components/training/tests/test_training.py
+              --deselect=components/training/tests/test_training_unit.py::test_container_docker_cannot_start_is_removed
+              --deselect=components/training/tests/test_training_unit.py::test_gpu_machine_host_from_env
+              -rs
+          - name: simulator
+            # Host-only modules (the evaluator logic, episode numbering, the CLI); the rest start a container.
+            run: >-
+              .venv/bin/python -m pytest -q -rs
+              components/simulator/ros/revolve_sim/test/test_cli.py
+              components/simulator/ros/revolve_sim/test/test_episode_unit.py
+              components/simulator/ros/revolve_sim/test/test_episode_numbers.py
+    name: tests (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: common/pyproject.toml
+      - name: Venv (as in common/README.md)
+        run: |
+          uv venv .venv --python 3.12
+          VIRTUAL_ENV=.venv uv pip install -e "common[test]"
+      - name: Test ${{ matrix.name }}
+        run: ${{ matrix.run }}

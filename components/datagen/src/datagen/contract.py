@@ -1,11 +1,14 @@
 """The datagen output against DATAGEN-v2.md: `manifest.json` (8.4: schema, every path exists, `passed` as in the result file,
-the scene instances validate) and the episode bags (7.2 frozen topics, 7.4 the 30 Hz action series, JPEG cameras at ~30 Hz,
-`/tf_static`). Pure python except `read_bag` (rosbag2_py: the simulator image), so `check_manifest` and `check_bag` run
-on the host and the bag part runs in a client container:
+the scene instances validate) and the episode bags (7.2 frozen topics, the robot's Rosetta contract topics, 7.4 the 30 Hz
+action series, JPEG cameras at ~30 Hz, `/tf_static`). Pure python except `read_bag` (rosbag2_py: the simulator image), so
+`check_manifest` and `check_bag` run on the host and the bag part runs in a client container:
 
-    python3 -m datagen.contract --out <datagen out> --record images|no-images     (prints one RESULT json line, rc 1 on a problem)
+    python3 -m datagen.contract --out <datagen out> --record images|no-images     (prints one RESULT json line)
 
-`action_series` is the one of components/simulator/ros/revolve_sim/test/check_contract.py (7.4), ported."""
+The action and the topics a bag must carry come from the robot's contract (`specs/robots/<r>/contract.yaml`), the file the
+dataset component decodes the bag with: a bag it would refuse for a missing or empty contract topic (a FollowJointTrajectory
+goal leaves no `joint_trajectory`) fails here too. Actions are decoded as the dataset does: `align: hold` on the bag's
+receive time, each value the last message at or before the tick, at any age. rc 1 on a problem."""
 from __future__ import annotations
 
 import argparse
@@ -14,37 +17,65 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 ACTION_HZ = 30.0
-CMD_VEL_TIMEOUT_S = 0.5                     # the omni controller's cmd_vel_timeout: no command for longer = zero twist
 CAMERA_HZ = (25.0, 35.0)                    # "~30 Hz"
-ON_DEMAND = ("/sensor/contact/", "/joint_trajectory", "/cmd_vel")       # messages only while in contact / commanded
+ON_DEMAND = ("/sensor/contact/",)           # messages only while in contact; the action topics are not on demand
 KEEP_IMAGES = 5                             # messages kept per camera topic (the format check)
 EPISODE_KEYS = {"seed", "scene", "robot", "task", "episode", "result", "bag", "passed", "datagen"}
 REPO = Path(__file__).resolve().parents[4]
 
 
-def stamp(m) -> float:
-    return m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+def load_contract(repo: Path, robot: str) -> dict:
+    return yaml.safe_load((Path(repo) / "specs" / "robots" / robot / "contract.yaml").read_text())
 
 
-def action_series(states: dict, cmds: list, t0: float, t1: float):
-    """The 30 Hz action on [t0, t1]: per JTC its controller_state reference positions (the last state at or before each
-    tick), the base twist (the last cmd_vel within CMD_VEL_TIMEOUT_S, else zero) -> (grid, {name: array})."""
+def channels(contract: dict, section: str | None = None) -> list[dict]:
+    """The `channel` mappings of a Rosetta contract in file order (`section`: only that top-level section, e.g. `actions`).
+    Anchor definitions (`x-...`) are skipped: their contents are used where they are merged in."""
+    out = []
+
+    def walk(v):
+        if isinstance(v, dict):
+            if isinstance(v.get("channel"), dict) and isinstance(v["channel"].get("topic"), str):
+                out.append({"select": v.get("select") or [], **v["channel"]})
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    for k, v in contract.items():
+        if not k.startswith("x-") and section in (None, k):
+            walk(v)
+    return out
+
+
+def contract_topics(contract: dict) -> list[str]:
+    """Every topic the contract names, once, in file order: what the dataset requires (with messages) of a bag."""
+    return list(dict.fromkeys(c["topic"] for c in channels(contract)))
+
+
+def value(msg, select: str) -> float:
+    """One selected value of an action message: `position.<joint>` of a JointTrajectory's first point, else a dotted field
+    path (`twist.linear.x`)."""
+    if select.startswith("position."):
+        return msg.points[0].positions[list(msg.joint_names).index(select[len("position."):])]
+    for part in select.split("."):
+        msg = getattr(msg, part)
+    return msg
+
+
+def action_series(actions: list[dict], times: dict, msgs: dict, t0: float, t1: float):
+    """The 30 Hz action on [t0, t1): per contract action channel the selected values of the last message received at or
+    before each tick (zeros before the first) -> (grid, {topic: array}). `times`: receive time [s] of each message."""
     grid = np.arange(t0, t1, 1.0 / ACTION_HZ)
     out = {}
-    for name, ms in states.items():
-        st = np.array([stamp(m) for m in ms])
-        ref = np.array([m.reference.positions for m in ms])
-        out[name] = ref[np.clip(np.searchsorted(st, grid, side="right") - 1, 0, len(st) - 1)]
-    ct = np.array([stamp(m) for m in cmds]) if cmds else np.zeros(0)
-    cv = np.array([[m.twist.linear.x, m.twist.linear.y, m.twist.angular.z] for m in cmds]) if cmds else np.zeros((0, 3))
-    base = np.zeros((len(grid), 3))
-    if len(ct):
-        i = np.searchsorted(ct, grid, side="right") - 1
-        ok = (i >= 0) & (grid - ct[np.clip(i, 0, None)] <= CMD_VEL_TIMEOUT_S)
-        base[ok] = cv[i[ok]]
-    out["cmd_vel"] = base
+    for ch in actions:
+        ts = np.asarray(times[ch["topic"]])
+        v = np.array([[value(m, s) for s in ch["select"]] for m in msgs[ch["topic"]]], dtype=float).reshape(len(ts), -1)
+        i = np.searchsorted(ts, grid, side="right") - 1
+        out[ch["topic"]] = np.where((i >= 0)[:, None], v[np.clip(i, 0, None)], 0.0)
     return grid, out
 
 
@@ -85,17 +116,19 @@ def check_manifest(out: Path, instances: bool = True) -> list[str]:
     return bad
 
 
-def check_bag(types: dict, times: dict, msgs: dict, expected: list[str], images: bool) -> tuple[list[str], dict]:
-    """Problems of one episode bag + a report. `types` {topic: type}, `times` {topic: [stamp s]} (every topic), `msgs`
-    {topic: [message]} (controller_state, cmd_vel; the first KEEP_IMAGES of each camera); `expected` = the frozen topics
-    of the scene and robot. Every topic must be in the bag with messages, except the on-demand ones (absent = none sent);
-    `/tf_static` always; cameras (`images`) JPEG at ~30 Hz; a 30 Hz action series extractable, finite, at 30 Hz."""
+def check_bag(types: dict, times: dict, msgs: dict, expected: list[str], images: bool, robot_contract: dict) -> tuple[list[str], dict]:
+    """Problems of one episode bag + a report. `types` {topic: type}, `times` {topic: [receive time s]} (every topic), `msgs`
+    {topic: [message]} (the contract's action topics in full; the first KEEP_IMAGES of each camera); `expected` = the frozen
+    topics of the scene and robot; `robot_contract` = the robot's parsed contract.yaml. Every frozen and every contract topic
+    must be in the bag with messages (only contacts may be absent); `/tf_static` always; cameras (`images`) JPEG at ~30 Hz;
+    the action topics streamed at >= 30 Hz with finite values, from which a 30 Hz action series is extracted."""
     on_demand = lambda t: any(k in t for k in ON_DEMAND)                                    # noqa: E731
-    bad = [f"topic {t} missing" for t in expected if t not in types and not on_demand(t)]
-    bad += [f"topic {t} has no messages" for t in expected if t in types and not times[t] and not on_demand(t)]
+    need = list(dict.fromkeys([*expected, *contract_topics(robot_contract)]))
+    bad = [f"topic {t} missing" for t in need if t not in types and not on_demand(t)]
+    bad += [f"topic {t} has no messages" for t in need if t in types and not times[t] and not on_demand(t)]
     if "/tf_static" not in types:
         bad.append("topic /tf_static missing")
-    report = {"topics": len(types), "extra": sorted(set(types) - set(expected))}
+    report = {"topics": len(types), "extra": sorted(set(types) - set(need))}
     cams = [t for t in expected if t.endswith("/image/compressed")] if images else []
     rates = {}
     for t in cams:
@@ -106,20 +139,22 @@ def check_bag(types: dict, times: dict, msgs: dict, expected: list[str], images:
         if not msgs.get(t) or not all("jpeg" in m.format for m in msgs[t]):
             bad.append(f"camera {t} is not JPEG")
     report["camera_hz"] = rates
-    jtcs = [t for t in expected if t.endswith("/controller_state")]
-    cmd = next((t for t in expected if t.endswith("/cmd_vel")), None)
-    states = {t.split("/")[1]: msgs.get(t, []) for t in jtcs}
-    if not jtcs or not all(states.values()):
-        return bad + ["no controller_state to extract the action from"], report
-    t0, t1 = max(stamp(ms[0]) for ms in states.values()), min(stamp(ms[-1]) for ms in states.values())
-    if t1 - t0 <= 1.0 / ACTION_HZ:
-        return bad + [f"controller_state spans {t1 - t0:.3f} s: no action series"], report
-    grid, series = action_series(states, msgs.get(cmd, []) if cmd else [], t0, t1)
-    hz = (len(grid) - 1) / (grid[-1] - grid[0])
-    report["action"] = {"n": len(grid), "duration_s": round(t1 - t0, 3), "hz": round(hz, 3),
-                        "dims": {k: list(v.shape) for k, v in series.items()}}
-    if abs(hz - ACTION_HZ) > 0.5:
-        bad.append(f"action series at {hz:.2f} Hz")
+    actions = channels(robot_contract, "actions")
+    if not actions:
+        return bad + ["the robot's contract has no action channels"], report
+    if not all(times.get(c["topic"]) for c in actions):
+        return bad + ["no action to extract (an action topic has no messages)"], report
+    hz = {c["topic"]: (len(times[c["topic"]]) - 1) / max(times[c["topic"]][-1] - times[c["topic"]][0], 1e-9) for c in actions}
+    bad += [f"action {t} streamed at {h:.1f} Hz, want >= {ACTION_HZ:.0f}" for t, h in hz.items() if h < ACTION_HZ - 0.5]
+    t0, t1 = min(times[c["topic"]][0] for c in actions), max(times[c["topic"]][-1] for c in actions)
+    try:
+        grid, series = action_series(actions, times, msgs, t0, t1)
+    except (ValueError, AttributeError, IndexError) as e:
+        return bad + [f"the action messages do not match the contract's select ({type(e).__name__}: {e})"], report
+    report["action"] = {"n": len(grid), "duration_s": round(t1 - t0, 3), "topic_hz": {t: round(h, 1) for t, h in hz.items()},
+                        "dims": {t: list(v.shape) for t, v in series.items()}}
+    if len(grid) == 0:
+        bad.append(f"the action spans {t1 - t0:.3f} s: no action series")
     if not all(np.isfinite(v).all() for v in series.values()):
         bad.append("action series has non-finite values")
     return bad, report
@@ -154,12 +189,14 @@ def check_bags(out: Path, record: str, repo: Path = REPO) -> tuple[list[str], di
     """check_bag on every bag of `<out>/manifest.json` -> (problems, {bag: report})."""
     out, bad, reports = Path(out), [], {}
     manifest = json.loads((out / "manifest.json").read_text())
+    robot_contract = load_contract(repo, manifest["robot"])
+    decode = [c["topic"] for c in channels(robot_contract, "actions")]
     for e in manifest["episodes"]:
         if e["bag"] is None:
             continue
         expected = frozen_topics(repo, (out / e["scene"]).resolve(), manifest["robot"], record == "images")
-        decode = [t for t in expected if t.endswith(("/controller_state", "/cmd_vel", "/image/compressed"))]
-        problems, reports[e["bag"]] = check_bag(*read_bag(out / e["bag"], decode), expected, record == "images")
+        cams = [t for t in expected if t.endswith("/image/compressed")]
+        problems, reports[e["bag"]] = check_bag(*read_bag(out / e["bag"], decode + cams), expected, record == "images", robot_contract)
         bad += [f"{e['bag']}: {p}" for p in problems]
     return bad, reports
 

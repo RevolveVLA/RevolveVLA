@@ -41,6 +41,8 @@ def mock_run(run_dir, workers, scenes, record):
     spec = yaml.safe_load((REPO / "specs" / "datagen" / "smoke_v2.yaml").read_text())
     spec["out"] = str((run_dir / "out").relative_to(REPO))
     spec["generator"]["record"] = record
+    if record == "no-images":
+        spec.pop("converter")                   # the robot's contract needs the cameras: the dataset refuses a no-images bag
     spec["randomisers"]["robot_start"] = {"x_m": [-1.75, -1.75], "y_m": [1.1, 1.1], "yaw_rad": [1.5708, 1.5708]}   # the base start
     spec["splits"]["train"].update(target=scenes, pool={"initial": [0, scenes + 1], "replacement": [scenes + 2, scenes + 6]})
     (run_dir / "spec.yaml").write_text(yaml.safe_dump(spec))

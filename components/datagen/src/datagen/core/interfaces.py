@@ -153,9 +153,9 @@ class Runner(ABC):
 
 class Converter(ABC):
     @abstractmethod
-    def convert(self, episodes: Sequence[Path], out: Path) -> Result:
-        """Recorded episodes -> the training dataset under `out`. (No converter runs yet: DATAGEN-v2.md 7 has no Rosetta
-        contract for the new bags.)"""
+    def convert(self, episodes: Sequence[Path], out: Path, split: str | None = None) -> Result:
+        """The run's recorded, evaluator-accepted episodes (`episodes`: their bags) -> the training dataset under `out`;
+        `split`: only the episodes of this split (all when None). Fails when it cannot produce the dataset."""
 
 
 class Validator(ABC):

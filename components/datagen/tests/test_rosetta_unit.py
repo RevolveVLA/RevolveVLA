@@ -1,6 +1,5 @@
 """plugins/rosetta with the dataset launcher stubbed (no docker): registered and importable without the heavy stack,
-params checked, the call of components/dataset (the run's manifest, output dir, turn), failures, and the pipeline's
-skip of the step."""
+params checked, the call of components/dataset (the run's manifest, output dir, turn, split), failures."""
 import subprocess
 import sys
 
@@ -8,7 +7,6 @@ import pytest
 
 from datagen.core import registry, spec as S
 from datagen.core.interfaces import Converter
-from datagen.core.pipeline import NO_CONVERT, Pipeline, PluginSet
 from datagen.plugins.rosetta import converter
 
 TASK = "open_fridge_door"
@@ -61,6 +59,8 @@ def test_the_converter_calls_the_dataset_launcher(tmp_path, monkeypatch):
     conv = converter.RosettaConverter(S.parse(RAW), {"format": "lerobot", "turn": 2}, launch)
     res = conv.convert(eps, tmp_path / "dataset")
     assert launch.calls == [([str(tmp_path / "unused" / "manifest.json")], str(tmp_path / "dataset"), 2, None)]
+    conv.convert(eps, tmp_path / "dataset_val", "val")                    # one split: the launcher gets it
+    assert launch.calls[-1] == ([str(tmp_path / "unused" / "manifest.json")], str(tmp_path / "dataset_val"), 2, "val")
     assert res.ok and res.paths["dataset"] == str(tmp_path / "dataset") and res.realised == {"episodes": 1}
 
 
@@ -84,13 +84,6 @@ def test_the_converter_reports_a_failed_job_and_an_empty_list(tmp_path):
 def test_the_dataset_launcher_is_the_components():
     assert converter.LAUNCH.parts[-3:] == ("components", "dataset", "launch.py") and converter.LAUNCH.is_file()
     assert "def convert(manifests, out, turn" in converter.LAUNCH.read_text()
-
-
-def test_the_pipeline_skips_the_step_with_one_message(tmp_path):
-    spec, launch, logs = S.parse(RAW), FakeLaunch(), []
-    plugins = PluginSet(converter=converter.RosettaConverter(spec, {}, launch))
-    assert Pipeline(spec, plugins, tmp_path, log=logs.append).run(["convert"])
-    assert logs.count(NO_CONVERT) == 1 and launch.calls == []
 
 
 @pytest.mark.parametrize("n_eps, count", [(1, 5), (3, 2)])

@@ -4,6 +4,7 @@ task: open_drawer
 robot: mobile_so101_xl
 out: runs/datagen/drawer_so101xl_v2
 generator: {plugin: moveit, attempts: 3, episodes_per_scene: 1, record: images}
+converter: {plugin: rosetta, format: lerobot, turn: 0}      # one dataset per split under <out>/datasets/
 randomisers:
   robot_start: {dx_m: [-0.1, 0.1], dy_m: [-0.1, 0.1], dyaw_rad: [-0.1, 0.1], arm: {choices: [folded]}}
 validators:

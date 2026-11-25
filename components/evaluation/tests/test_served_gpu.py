@@ -71,6 +71,6 @@ def test_the_served_checkpoint_runs_to_a_verdict_with_finite_commands_and_a_summ
               f"(mean {inf['mean_s']:.3f} s, max {inf['max_s']:.3f} s) duration {rec['duration_s']:.1f} s")
     assert (run_dir / "eval" / "report.md").is_file()
     summary = json.loads((run_dir / "eval" / "summary.json").read_text())
-    assert summary["policy"] == "smolvla" and summary["checkpoint"]["id"] and summary["all"]["rollouts"] == ROLLOUTS
+    assert summary["policy"] == "smolvla" and summary["checkpoint"]["id"] and summary["all"]["rollouts"] == ROLLOUTS and summary["complete"]
     assert [r["seed"] for r in summary["sets"]["heldout"]["seeds"]] == [rows[k]["seed"] for k in sorted(rows)]
     assert all(r["outcome"] in ("pass", "fail") for r in summary["sets"]["heldout"]["seeds"])

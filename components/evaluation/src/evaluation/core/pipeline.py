@@ -9,6 +9,7 @@ Layout: `<out>/<set>/<seed>_r<i>/` (+ `retry_<j>/`). `abort` stops what the samp
 when the run is interrupted."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -140,7 +141,16 @@ class Pipeline:
                 walk.run(n, built[n], s.rollouts, self.results.rollouts(n), lambda k, e, n=n: self.results.commit(n, k, e))
         finally:
             p.policy.close()
+            self._summary()
 
     def _report(self, names):
         kinds = {n: "seen" if t.kind == "train" else "new" for n, t in self.spec.sets.items()}
         (self.out / "report.md").write_text(self.results.report(self.spec.judge.plugin, names, kinds))
+        self._summary()
+
+    def _summary(self):
+        """`<out>/summary.json`, the file a manager reads next to results.json (written after the rollout and report stages). It
+        covers every set of the spec, whichever `--set` this run was given: one that has no rollout yet is there with 0 of its
+        expected rollouts."""
+        expected = {n: t.count * self.spec.rollouts for n, t in self.spec.sets.items()}
+        (self.out / "summary.json").write_text(json.dumps(self.results.summary(self.spec.policy.plugin, expected), indent=1))

@@ -9,7 +9,8 @@ wrapper runs the same command. Both build <D>.partial/, check it (checks.py) and
 The out check comes first: <D> must be missing, empty or a dataset of this component (record.py), <D>.partial missing,
 empty or a build directory of this component, and neither may be or hold an input; else the command is refused and
 nothing is touched. A finished dataset at <D> whose record lists the same inputs is kept (resume, "resumed": true);
-anything else at <D> is removed once resume is ruled out, so after any failure past the out check nothing is at <D>.
+a run that is refused (the out check, the inputs) leaves <D> exactly as it was. Once the build starts, whatever finished
+dataset is at <D> is removed, so after any failure of the build nothing is at <D>.
 
 Stages: out check, inputs (manifests, task, contract, results, bags; nothing ported yet), build, checks. A stage that
 refuses raises Refused; one handler per command reports it. Progress: `PROGRESS {json}` lines (stage checks | port |
@@ -97,7 +98,8 @@ def claim_out(out: Path, inputs) -> list[str]:
 
 
 def clear_out(out: Path) -> None:
-    """Remove what claim_out allowed at <out>: an empty directory or a dataset of this component."""
+    """Remove what claim_out allowed at <out>: an empty directory or a dataset of this component. Called only when the
+    build starts, never for a refused run."""
     if out.is_dir():
         shutil.rmtree(out)
 
@@ -114,7 +116,8 @@ def done(kind, out: Path, episodes, frames, problems, warnings=(), **extra) -> i
 
 
 def run(kind, out: Path, sources, body) -> int:
-    """The out check, then body(): a stage that raises Refused, or any other exception, clears <out> and reports."""
+    """The out check, then body(): a stage that raises Refused, or any other exception, reports. <out> is not touched
+    here: body() clears it only when the build starts (fresh_work)."""
     problems = claim_out(out, sources)
     if problems:
         return done(kind, out, 0, 0, problems)
@@ -124,20 +127,19 @@ def run(kind, out: Path, sources, body) -> int:
         problems = r.problems
     except Exception as e:      # a bug, or an input no check foresaw: still one result line, nothing at <out>
         problems = [f"internal: {type(e).__name__}: {e}"]
-    clear_out(out)
     return done(kind, out, 0, 0, problems)
 
 
 def resume(out: Path, kind, inputs) -> bool:
-    """True when <out> is a finished dataset of these inputs (it is kept); else <out> is cleared for the build."""
+    """True when <out> is a finished dataset of these inputs (it is kept)."""
     rec = R.read(out)
-    if rec is not None and rec.ok and rec.kind == kind and rec.inputs == inputs:
-        return True
-    clear_out(out)
-    return False
+    return rec is not None and rec.ok and rec.kind == kind and rec.inputs == inputs
 
 
 def fresh_work(out: Path) -> Path:
+    """The build starts: <out>'s earlier dataset is replaced (a failed rebuild must not leave it behind) and a fresh
+    <out>.partial/ is made."""
+    clear_out(out)
     work = partial(out)
     shutil.rmtree(work, ignore_errors=True)      # a stale build: LeRobot's writer refuses an existing directory
     work.mkdir(parents=True)
@@ -179,7 +181,7 @@ def convert(a) -> int:
     def body():
         refuse(plan.problems)
         prompt, cpath = task_facts(plan.task, plan.robot)
-        inputs = dict(manifests=list(a.manifest), manifest_sha256=plan.digests, split=a.split, turn=a.turn,
+        inputs = dict(manifests=list(map(M.absolute, a.manifest)), manifest_sha256=plan.digests, split=a.split, turn=a.turn,
                       contract=rel(cpath), contract_sha256=sha256(cpath), prompt=prompt)
         if resume(out, "convert", inputs):
             rec = R.read(out)
@@ -200,7 +202,12 @@ def convert(a) -> int:
         s = load_summary(built, problems) if built.is_dir() else None
         lengths = s["lengths"] if s else saved
         warnings = []
-        for e, f, t in zip(eps, lengths, bag_ticks, strict=False):
+        rows = []       # (episode, frames, ticks): the per-episode checks pair them one to one
+        if len(lengths) == len(eps):
+            rows = list(zip(eps, lengths, bag_ticks, strict=True))
+        else:
+            problems.append(f"episodes: {len(lengths)} episodes built for {len(eps)} passed entries")
+        for e, f, t in rows:
             p, w = checks.convert_episode(e.where, f, e.duration_s, t, fps)
             problems, warnings = problems + p, warnings + w
         if s is not None:
@@ -215,7 +222,7 @@ def convert(a) -> int:
             per_episode=[dict(manifest_entry=e.where, bag=str(e.bag), result=str(e.result), duration_s=e.duration_s,
                               frames=f, offset=checks.frame_offset(f, e.duration_s, fps), bag_ticks=t.ticks,
                               warmup_ticks=t.warmup, action_start_frames=t.action_late, labels=e.labels)
-                         for e, f, t in zip(eps, lengths, bag_ticks, strict=False)])
+                         for e, f, t in rows])
         return finish("convert", out, work, built, rec, problems, warnings)
 
     return run("convert", out, sources, body)
@@ -227,7 +234,7 @@ def merge(a) -> int:
     def body():
         recs, problems = G.inputs(ins)
         refuse(problems)
-        inputs = dict(datasets=list(a.datasets), summary_sha256=[sha256(p / R.SUMMARY) for p in ins])
+        inputs = dict(datasets=[M.absolute(p) for p in a.datasets], summary_sha256=[sha256(p / R.SUMMARY) for p in ins])
         if resume(out, "merge", inputs):
             rec = R.read(out)
             return done("merge", out, rec.episodes, rec.frames, [], rec.warnings, resumed=True)
@@ -235,9 +242,11 @@ def merge(a) -> int:
         problems = []
         parts = [load_summary(p, problems) for p in ins]
         refuse(problems)
+        refuse([f"labels: {p} has no labels/* columns" for p, s in zip(ins, parts, strict=True)
+                if s["labels"] is None])      # before the build replaces <out>
         contract = yaml.safe_load((ins[0] / CONTRACT).read_text())      # the inputs' own contract
         prompt = recs[0].prompt
-        labels = [lab for s in parts for lab in s["labels"] or []]
+        labels = [lab for s in parts for lab in s["labels"]]
         lengths = [n for s in parts for n in s["lengths"]]
         names = [f"{p} episode {i}" for p, s in zip(ins, parts, strict=True) for i in range(len(s["lengths"]))]
         work = fresh_work(out)
@@ -249,14 +258,17 @@ def merge(a) -> int:
             problems.append(f"merge: aggregate_datasets failed ({type(e).__name__}: {e})")
         s = load_summary(built, problems) if built else None
         if s is not None:
-            problems += [p for n, f, want in zip(names, s["lengths"], lengths, strict=False)
-                         for p in checks.merge_episode(n, f, want)]
+            if len(s["lengths"]) != len(lengths):
+                problems.append(f"episodes: {len(s['lengths'])} episodes in the merge, {len(lengths)} in the inputs")
+            else:
+                problems += [p for n, f, want in zip(names, s["lengths"], lengths, strict=True)
+                             for p in checks.merge_episode(n, f, want)]
             problems += checks.dataset_problems(s, fps=contract["fps"], prompt=prompt,
                                                 features=C.features(contract), labels=labels)
         rec = R.Record(kind="merge", inputs=inputs, contract=recs[0].contract, prompt=prompt, episodes=len(lengths),
                        frames=sum(lengths), features=checks.features_of(s["info"]) if s else {},
                        per_episode=[dict(source=n, frames=f, labels=lab)
-                                    for n, f, lab in zip(names, lengths, labels, strict=False)])
+                                    for n, f, lab in zip(names, lengths, labels, strict=True)])
         return finish("merge", out, work, built, rec, problems)
 
     return run("merge", out, ins, body)

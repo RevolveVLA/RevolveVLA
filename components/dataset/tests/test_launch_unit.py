@@ -4,6 +4,7 @@ own parser, a missing or foreign Rosetta build), and start / wait against a fake
 is blocked: these tests must never start docker."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -477,3 +478,107 @@ def test_import_leaves_sys_path_unchanged():
     assert proc.returncode == 0, err
     doc = json.loads(out.strip().splitlines()[-1])
     assert doc["after"] == doc["before"]
+
+
+# ------------------------------------------------------------------ inputs stay read-only under a writable parent
+
+def effective_mode(cmd, path):
+    """'ro' or 'rw': the mount that the container's kernel resolves `path` through (the deepest mount holding it)."""
+    p = Path(real(path))
+    held = [(len(Path(d).parts), ro) for _, d, ro in mounts(cmd) if p == Path(d) or p.is_relative_to(d)]
+    assert held, f"{path} is not mounted"
+    return "ro" if max(held)[1] else "rw"
+
+
+def test_merge_inputs_under_the_outputs_parent_stay_read_only(L, tmp_path):
+    # the merge inputs sit next to --out: the writable parent must not make them writable
+    a, b = tmp_path / "ds_a", tmp_path / "ds_b"
+    for d in (a, b):
+        (d / "meta").mkdir(parents=True)
+    out = tmp_path / "merged"
+    cmd = full_cmd(L, ["merge", "--out", str(out), str(a), str(b)])
+    assert effective_mode(cmd, a) == "ro" and effective_mode(cmd, b) == "ro"
+    assert effective_mode(cmd, out) == "rw"
+
+
+def test_bags_and_results_under_the_outputs_parent_stay_read_only(L, producer, tmp_path):
+    # a producer run under the output's parent (datagen's runs/ layout): bags, results and the manifest are read-only,
+    # the output next to them stays writable
+    p = producer(root=tmp_path / "runs" / "datagen")
+    e = p.episode()
+    m = p.manifest()
+    out = tmp_path / "runs" / "ds"
+    cmd = full_cmd(L, ["convert", "--manifest", str(m), "--turn", "0", "--out", str(out)])
+    for path in (p.root / e["bag"], p.root / e["result"], m):
+        assert effective_mode(cmd, path) == "ro", path
+    assert effective_mode(cmd, out) == "rw"
+    assert effective_mode(cmd, tmp_path / "runs") == "rw"
+
+
+def test_inputs_under_runs_stay_read_only(L, producer):
+    # inputs under REPO/runs/ (a writable mount) are mounted read-only on top of it
+    root = REPO / "runs" / f"dataset_unit_never_created_{uuid.uuid4().hex[:8]}"
+    p = producer(root=root)
+    e = p.episode()
+    m = p.manifest()
+    try:
+        cmd = full_cmd(L, ["convert", "--manifest", str(m), "--turn", "0", "--out", str(root.parent / "ds_unit_out")])
+        assert effective_mode(cmd, p.root / e["bag"]) == "ro"
+        assert effective_mode(cmd, p.root / e["result"]) == "ro"
+        assert effective_mode(cmd, root.parent / "ds_unit_out") == "rw"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_relative_paths_become_absolute_inside_the_repo_too(L, tmp_path):
+    # the entrypoint's resume key must not depend on the cwd: a relative argument is made absolute, in the repo or not
+    _, entry = L.docker_cmd(["merge", "--out", "runs/ds_unit_rel", "runs/a", "runs/b"], cwd=REPO)
+    a = cli.parser().parse_args(entry[3:])
+    assert a.out == str(REPO / "runs" / "ds_unit_rel")
+    assert a.datasets == [str(REPO / "runs" / "a"), str(REPO / "runs" / "b")]
+
+
+# ------------------------------------------------------------------ one mount per destination
+
+def destinations(cmd):
+    return [d for _, d, _ in mounts(cmd)]
+
+
+def test_manifest_directly_under_runs_mounts_runs_once(L, tmp_path):
+    # the manifest's directory is runs/, which is already a writable mount: no second mount at that destination, and
+    # the manifest stays read-only through its own file mount
+    name = f"manifest_unit_never_created_{uuid.uuid4().hex[:8]}.json"
+    m = REPO / "runs" / name
+    cmd = full_cmd(L, ["convert", "--manifest", str(m), "--turn", "0", "--out", str(tmp_path / "ds")])
+    dst = destinations(cmd)
+    assert len(dst) == len(set(dst)), f"duplicate mount points: {dst}"
+
+
+def test_merge_input_that_is_the_outputs_parent_is_refused(L, tmp_path):
+    # `merge --out A/m A`: A cannot be both read-only and the writable parent; docker would also reject two mounts
+    a = tmp_path / "A"
+    (a / "meta").mkdir(parents=True)
+    with pytest.raises(L.LaunchError, match="input|both"):
+        L.docker_cmd(["merge", "--out", str(a / "m"), str(a)])
+
+
+def test_every_command_has_unique_mount_points(L, producer, tmp_path):
+    p = producer(root=tmp_path / "runs" / "datagen")
+    p.episode()
+    m = p.manifest()
+    cmd = full_cmd(L, ["convert", "--manifest", str(m), "--turn", "0", "--out", str(tmp_path / "runs" / "ds")])
+    dst = destinations(cmd)
+    assert len(dst) == len(set(dst)), dst
+
+
+def test_job_dir_under_the_manifest_directory_keeps_the_manifest_read_only(L, tmp_path):
+    # the HTTP job dir (writable) sits inside the manifest's directory, --out elsewhere: the manifest file is mounted
+    # alone read-only instead of the command being refused
+    argv, m, _ = convert_argv(tmp_path)
+    jd = m.parent / "jobs" / "j1"
+    jd.mkdir(parents=True)
+    cmd = full_cmd(L, argv, job_dir=jd)
+    assert effective_mode(cmd, m) == "ro"
+    assert effective_mode(cmd, jd) == "rw"
+    dst = destinations(cmd)
+    assert len(dst) == len(set(dst)), dst

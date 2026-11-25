@@ -120,8 +120,6 @@ class Pipeline:
         ckpt = p.ckpt.resolve() if p.ckpt and p.policy.needs_ckpt else None
         self.results.keep_ckpt(ckpt and {"path": ckpt.path, "origin": ckpt.origin})
         built = {n: self._build(n) for n in names}
-        for item in (it for b in built.values() for it in b.items):     # refuse a config the policy cannot run up front
-            p.policy.client_args(item)
         if s.runner.warning:
             self.log(f"warning: {s.runner.warning}")
         chunk_size = check_chunk_size(s.runner, ckpt)
@@ -133,10 +131,15 @@ class Pipeline:
         policy = rollout_policy(task, s.rollout.params)
         walk = Walk(p.rollout, p.policy, p.judge, RetryPolicy(s.retries), s.runner, ckpt, task, self.out,
                     self.rollout_workers(), self.gui, self.log, self.abort)
-        for n in names:
-            self.results.set(n)["rollout_policy"] = policy
-            self.results.set(n)["configs"] = [dict(c.config.to_dict(), scene=str(c.scene)) for c in built[n].items]
-            walk.run(n, built[n], s.rollouts, self.results.rollouts(n), lambda k, e, n=n: self.results.commit(n, k, e))
+        try:
+            for item in (it for b in built.values() for it in b.items):     # refuse a config the policy cannot run up front
+                p.policy.client_args(item)                                   # (a served policy starts its service here)
+            for n in names:
+                self.results.set(n)["rollout_policy"] = policy
+                self.results.set(n)["configs"] = [dict(c.config.to_dict(), scene=str(c.scene)) for c in built[n].items]
+                walk.run(n, built[n], s.rollouts, self.results.rollouts(n), lambda k, e, n=n: self.results.commit(n, k, e))
+        finally:
+            p.policy.close()
 
     def _report(self, names):
         kinds = {n: "seen" if t.kind == "train" else "new" for n, t in self.spec.sets.items()}

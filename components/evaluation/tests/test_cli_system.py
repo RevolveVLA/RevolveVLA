@@ -1,8 +1,8 @@
 """System test: `./revolve evaluate` as a subprocess on the host venv (CPU, no docker, no GPU, no network).
 
 The plugins are the real ones where they run on CPU: the `heldout` / `train` sets (fake randomiser: no instance files;
-the real scene_instance in the last test), the `local` / `hf` checkpoint sources, the `smolvla` policy, the `fake`
-rollout (as `fake_eval_log`: + a call log) and the judge c0. `hf` runs against a stub huggingface_hub (fake_hf/): no
+the real scene_instance in the last test), the `local` / `hf` checkpoint sources, a fake policy that needs a checkpoint
+(`smolvla` starts a docker service: its tests are test_served_unit.py's), the `fake` rollout (as `fake_eval_log`: + a call log) and the judge c0. `hf` runs against a stub huggingface_hub (fake_hf/): no
 download. Each test gets a repo-like root dir (a copy of `revolve`, so it is the CLI's root, beside links to the repo's
 code and .venv; `specs/` copied in, the training spec, a checkpoint under runs/), so the repo's runs/ is never written."""
 import json
@@ -33,7 +33,7 @@ TRAIN = {
 HELDOUT = {"count": 3, "pool": {"initial": [100, 109], "replacement": [110, 119]}, "sampler": {"strategy": "sobol"},
            "min_distance": {"value": 0.1}}
 SPEC = {
-    "ckpt": {"source": "local", "path": "runs/ckpts/c"}, "policy": {"plugin": "smolvla"},
+    "ckpt": {"source": "local", "path": "runs/ckpts/c"}, "policy": {"plugin": "fake_eval", "needs_ckpt": True},
     "rollout": {"plugin": "fake_eval_log", "fail_seeds": [101]},
     "judge": {"criterion": "c0"}, "rollouts": 1, "retries": 1,
     "sets": {"heldout": HELDOUT, "train": {"from": "train", "count": 2}},
@@ -359,22 +359,12 @@ def test_a_checkpoint_changed_before_any_rollout_is_not_refused(root):
     assert evaluate(root, "rollout")[0] == 0 and calls(root)
 
 
-def test_a_served_checkpoint_is_blocked_on_the_sim_rollout(root):
-    training_manifest(root)
-    rc, _, err = evaluate(root, "rollout", spec=spec_of(root, rollout={"plugin": "sim"}))      # policy smolvla
-    assert rc == 2 and "policy 'smolvla' is not available on the new simulator" in err and "Traceback" not in err
-    assert not (root / "runs" / "eval" / "sys" / "results.json").exists()
-    rc, out, err = evaluate(root, "all", "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))
-    assert rc == 2 and "not available on the new simulator" in err and not out                   # the dry run refuses it too
-    rc, out, _ = evaluate(root, "check", "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))
-    assert rc == 0 and "rollout sim" in out                                                       # sample / check still work
-
-
 @pytest.mark.parametrize("stage", ["all", "rollout"])
-def test_the_dry_run_refuses_a_policy_the_sim_cannot_run_and_takes_one_it_can(root, stage):
+def test_the_dry_run_takes_a_served_checkpoint_and_the_oracle_on_the_sim_without_starting_anything(root, stage):
     training_manifest(root)
-    rc, out, err = evaluate(root, stage, "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))      # policy smolvla
-    assert rc == 2 and err.startswith("evaluate: ") and "not available on the new simulator" in err and not out
+    served = spec_of(root, policy={"plugin": "smolvla"}, rollout={"plugin": "sim"})
+    rc, out, err = evaluate(root, stage, "--dry-run", spec=served)
+    assert rc == 0 and "policy smolvla, rollout sim" in out and "Traceback" not in err, err
     oracle = {k: v for k, v in spec_of(root, policy={"plugin": "oracle"}, rollout={"plugin": "sim"}).items() if k != "ckpt"}
     rc, out, err = evaluate(root, stage, "--dry-run", "--set", "train", spec=oracle)
     assert rc == 0 and "policy oracle, rollout sim" in out and "Traceback" not in err, err
@@ -438,7 +428,7 @@ def test_hf_checkpoint_with_a_stubbed_download(root):
 
 # ------------------------------------------------------------------ the repo's specs: valid, a dry run needs no run or checkpoint
 @pytest.mark.parametrize("name, stage, rc, says", [
-    ("fridge_panda_v2", "all", 2, "not available on the new simulator"),     # smolvla: blocked on the sim rollout
+    ("fridge_panda_v2", "all", 0, ""),
     ("fridge_panda_v2", "sample", 0, ""),
     ("drawer_so101xl_v2", "all", 0, ""),
     ("smoke_v2", "all", 0, ""),

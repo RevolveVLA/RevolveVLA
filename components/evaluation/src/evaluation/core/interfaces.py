@@ -94,6 +94,9 @@ class Policy(ABC):
     def stop(self) -> None:
         """The run is being aborted: remove what `plan` started (the expert: its generator's plan containers)."""
 
+    def close(self) -> None:
+        """The rollouts are over: stop what the policy started (a policy service)."""
+
 
 class Rollout(ABC):
     @abstractmethod

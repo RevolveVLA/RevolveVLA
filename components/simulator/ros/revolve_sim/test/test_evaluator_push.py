@@ -9,6 +9,11 @@ from conftest import problem_lines, result
 
 ROBOTS = list(robot_cases.TASKS)
 SIM_ARGS = {r: ["--task", c["task"], "--no-autostart"] for r, c in robot_cases.TASKS.items()}
+# The evaluator's health on a push episode (1.1 s on mobile_so101_xl, 3.3 s on mobile_panda). A 95 Hz floor on rate_hz
+# leaves about 6 ticks on the short one, and one 80 ms host hiccup broke it (93.15 Hz, 7.5 ticks short, at a normal
+# 0.71 ms per tick). In 36 earlier runs no episode was more than 3.2 ticks short or above 0.9 ms per tick on average.
+MISSED_TICKS = 10           # of the 100 Hz timer over the episode: a sustained 90 Hz on the short episode still fails
+TICK_MS_MEAN = 2.0          # the evaluator's own cost per tick
 
 
 def test_push_into_scene(sim):
@@ -24,5 +29,7 @@ def test_push_into_scene(sim):
     assert res["check"] in ("sanity.robot_contacts", "sanity.penetration"), res
     # well before the approach timeout
     assert push["t_fail"][0] <= res["t_fail"] <= push["t_fail"][1], res
-    assert res["rate_hz"] >= 95.0, res["rate_hz"]
+    missed = 100.0 * res["duration_s"] - res["rate_hz"] * res["duration_s"]
+    assert missed <= MISSED_TICKS, (res["rate_hz"], res["duration_s"], res["tick_ms"])
+    assert res["tick_ms"]["mean"] <= TICK_MS_MEAN, res["tick_ms"]
     assert not problem_lines(sim["launch_log"]), problem_lines(sim["launch_log"])[:5]

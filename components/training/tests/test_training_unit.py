@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -209,8 +210,6 @@ class FakeModal:
                 return Volume()
 
             def batch_upload(self, force=False):
-                vol = self
-
                 class B:
                     def __enter__(s):
                         return s
@@ -287,7 +286,7 @@ def test_modal_backend_with_fake_sdk(tmp_path, monkeypatch):
     argv = next(e[1] for e in m.log if e[0] == "remote")[0]
     assert "--dataset.root=/vol/jobs/exp_t1/dataset" in argv and "--policy.pretrained_path=/vol/jobs/exp_t1/init" in argv
     assert "--policy.push_to_hub=false" in argv
-    assert ("image.run_commands", (f"uv venv --python 3.12.12 /opt/venv",
+    assert ("image.run_commands", ("uv venv --python 3.12.12 /opt/venv",
                                    "uv pip sync --python /opt/venv/bin/python --require-hashes /opt/requirements.lock")) in m.log
     assert m.log[-1] == ("remove", "jobs/exp_t1", True)
     m = FakeModal(rc=1)
@@ -375,3 +374,26 @@ def test_policy_server_drops_a_repeated_observation(monkeypatch):
         == [True, False, False, True, True]
     assert len(s.queue) == 3 and sorted(s._predicted_timesteps) == [0, 1]
     assert yaml.safe_load((Path(PS.__file__).parent / "smolvla.yaml").read_text())["serve"]["module"] == "policy_server"
+
+
+def test_finish_reports_exit_and_result_then_removes_the_container(tmp_path):
+    import launch as L
+    from revolve_common import job as J
+
+    class C:
+        removed = False
+
+        def wait(self, timeout):
+            return {"StatusCode": 3}
+
+        def logs(self):
+            return b"log"
+
+        def remove(self, force=False):
+            self.removed = True
+
+    (tmp_path / J.RESULT).write_text('{"state": "failed"}')
+    c = C()
+    res = L.finish(L.Job(c, tmp_path, 60.0, time.time()))
+    assert res["exit"] == 3 and res["result"] == {"state": "failed"} and res["dir"] == tmp_path
+    assert c.removed and (tmp_path / "container.log").read_bytes() == b"log"

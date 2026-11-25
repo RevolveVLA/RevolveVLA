@@ -10,7 +10,7 @@ from typing import Any, Mapping, Sequence
 
 from .interfaces import Result
 from .samplers import distance
-from .spec import Choices, Dim, Range, SplitSpec
+from .spec import Dim, Range, SplitSpec
 
 REASON = "min_distance (realised)"
 TOLERANCE = 1e-9                                 # a distance exactly at `value` passes despite float error

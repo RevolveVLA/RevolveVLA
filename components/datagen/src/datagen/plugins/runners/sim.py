@@ -15,7 +15,7 @@ from pathlib import Path
 from datagen.core.episodes import SceneError
 from datagen.core.registry import register
 from datagen.scene import base
-from revolve_common.sim_session import REPO, SimSession, stop_sims
+from revolve_common.sim_session import SimSession, stop_sims
 
 from .session_runner import RunnerStopped, SessionRunner
 

@@ -1,6 +1,5 @@
 """core/episodes.py (the scene log + the episode loop), core/manifest.py and job.py on revolve_common's FakeSession: the loop of
 DATAGEN-v2.md 4.4, resume from the log, the manifest entries, a DATAGEN 8.2 job turned into a spec."""
-import json
 
 import pytest
 

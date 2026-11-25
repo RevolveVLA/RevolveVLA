@@ -6,7 +6,6 @@ than the mesh); `plane` is skipped (the ground). Poses: scene model pose (x, y, 
 collision pose (link frame); SDF's R = Rz Ry Rx."""
 from __future__ import annotations
 
-import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from functools import lru_cache

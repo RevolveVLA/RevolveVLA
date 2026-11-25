@@ -16,7 +16,8 @@ simulator's evaluator decides whether an episode passed. Its output is the input
 | Extra plugins | `DATAGEN_PLUGIN_PATH` | directories with plugin modules |
 
 Generators: `moveit` (a scripted MoveIt expert for `open_fridge_door` and `open_drawer`, run in a client container
-from the simulator image) and `automoma` (an AutoMoMa and cuRobo whole-body plan per scene instance). `automoma`
+from the simulator image; it plans with MoveIt but streams every command at 50 Hz as a policy would: single-point
+`joint_trajectory` messages for the arm and hand, `cmd_vel` for the base, so the bag holds the action) and `automoma` (an AutoMoMa and cuRobo whole-body plan per scene instance). `automoma`
 needs the `revolve-datagen` image, which nothing on main builds today, so only `moveit` can run. The shipped specs
 all use `moveit`.
 
@@ -30,7 +31,8 @@ and the `arm` pose. `--list-randomisers` prints their ranges for a task and robo
 | Scene instance | `<out>/<split>/scene_<seed>/scene.yaml` | the simulator (`--scene`) |
 | Episode results and bags | `<out>/<split>/scene_<seed>/episode_<n>.json`, `episode_<n>_bag/`, `episode_<n>_gz.log` (written by the simulator) | dataset |
 | Try log per scene | `<out>/<split>/scene_<seed>/datagen.json` | datagen, when it resumes |
-| Manifest | `<out>/manifest.json`: one entry per episode attempted, with `passed` copied from the result | dataset |
+| Manifest | `<out>/manifest.json`: one entry per episode attempted, with `passed` copied from the result and the `split` of its scene | dataset |
+| Datasets | `<out>/datasets/<split>/`: one LeRobot dataset per recorded split, from its accepted episodes (`convert`) | training |
 | Run state and report | `<out>/state.json`, `<out>/report.md` | datagen (resume), you |
 | Logs | `<out>/logs/scene_<seed>.sim.log`, `.client.log` | you, when debugging |
 
@@ -49,9 +51,15 @@ python components/datagen/mock_manager.py --workers 2 specs/datagen/smoke_v2.yam
 A rerun resumes from `<out>/state.json`. Exit codes: 0 on success, 1 for a failed check or an error,
 128 + n when stopped by signal n (the state is saved and the run's sims are stopped).
 
-The `convert` step is skipped today: its log says the new bags have no Rosetta contract yet. The robots now have
-contracts (`specs/robots/<robot>/contract.yaml`), but turning bags into a training dataset is still the dataset
-component's work.
+The `convert` step runs the dataset component's `convert` once per recorded split (`train`, `val`, ...) on the
+run's manifest, so every split lands in its own dataset under `<out>/datasets/`. A split with `record: false` makes
+none. A split with no accepted episode fails the step. A spec without a `converter:` skips the step; the shipped
+specs use `converter: {plugin: rosetta}`. It needs the `revolve-dataset` image (`./revolve build dataset`).
+
+The `check` step runs the target and split checks on the run state. The bag check (`python3 -m datagen.contract`, run
+in a client container) reads the robot's contract (`specs/robots/<robot>/contract.yaml`): every contract topic must
+be in the bag with messages and the action is decoded from the streamed `joint_trajectory` and `cmd_vel` topics,
+so it fails the bags the dataset component refuses.
 
 ## Test
 

@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import sim_guard
+
 REPO = Path(__file__).resolve().parents[2]
 SIM_IMAGE = os.environ.get("REVOLVE_SIM_IMAGE", "revolve-simulator:latest")
 READY_TIMEOUT_S = 180
@@ -46,6 +48,17 @@ class SimFault(Exception):
 
 class SimInfraError(RuntimeError):
     """The infrastructure retries ran out (or no worker slot is free)."""
+
+
+class StaleSimulator(SimInfraError):
+    """The installed revolve_sim is not the mounted source (sim_guard): nothing was launched, a relaunch changes nothing."""
+
+
+def check_install(repo: Path = REPO) -> None:
+    """StaleSimulator when the simulator install does not match the source. Runners call it once at their start, so a
+    stale install stops the run with one message instead of failing every scene."""
+    if stale := sim_guard.problem(repo):
+        raise StaleSimulator(stale)
 
 
 class Docker:
@@ -141,7 +154,9 @@ class SimSession:
                 "--domain-id", str(self.domain_id), *(["--gui"] if self.gui else [])]
 
     def start(self) -> None:
-        """Launch the sim (the log is appended: a relaunch keeps the earlier launches). Does not wait for ready."""
+        """Launch the sim (the log is appended: a relaunch keeps the earlier launches). Does not wait for ready.
+        SimInfraError, nothing launched, when the installed revolve_sim is not the mounted source (sim_guard)."""
+        check_install(self.repo)
         self.close()
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log, "a") as f:

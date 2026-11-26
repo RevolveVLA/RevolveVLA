@@ -22,7 +22,7 @@ from pathlib import Path
 
 from datagen.core.spec import SpecError
 from revolve_common.sim_session import (REPO, DomainPool, RelaunchPolicy, SimFault, SimInfraError, SimSession,
-                                        stop_sims)
+                                        StaleSimulator, check_install, stop_sims)
 
 from ...core.errors import EvalError
 from ...core.interfaces import Rollout
@@ -71,6 +71,10 @@ class SimRollout(Rollout):
     def __init__(self, spec, params):
         if unknown := sorted(set(params) - set(PARAMS)):
             raise EvalError(f"rollout sim: unknown parameters {unknown} (known: {list(PARAMS)})")
+        try:
+            check_install()         # once, before any scene: a stale install stops the run, it does not fail every scene
+        except StaleSimulator as e:
+            raise EvalError(str(e)) from e
         self.spec, self.record = spec, params.get("record", "images")
         if self.record not in ("images", "no-images"):
             raise EvalError(f"rollout sim: record must be images or no-images, not {self.record!r}")
@@ -153,7 +157,10 @@ class SimRollout(Rollout):
                     raise Failed("interrupted: the run was stopped")
                 try:
                     if not scene.running:
-                        scene.launch()
+                        try:
+                            scene.launch()
+                        except SimInfraError as e:          # e.g. the install changed during the run
+                            raise Failed(f"infrastructure: {e}") from e
                     rc = self.run_client(scene.session, out, args, not scene.fresh, out / "client.log")
                 except SimFault as fault:
                     scene.stop()

@@ -156,3 +156,12 @@ def test_the_container_entry_rejects_what_the_spec_cannot_build(tmp_path, monkey
     monkeypatch.setattr(scene_client, "run_client", lambda fn, out, *a: fn(None, *a))
     with pytest.raises(S.SpecError):
         scene_client.main(["--spec", json.dumps({"task": "t"}), "--seed", "0", "--instance", str(tmp_path / "scene.yaml")])
+
+
+def test_a_stale_simulator_install_stops_the_run_at_the_runner(tmp_path, monkeypatch):
+    # one DatagenError with the guard's message when the runner is made, not a failed scene each
+    from datagen.core.errors import DatagenError
+    from revolve_common import sim_guard
+    monkeypatch.setattr(sim_guard, "problem", lambda repo: "the installed revolve_sim does not match the source")
+    with pytest.raises(DatagenError, match="does not match the source"):
+        SIM.SimRunner(S.parse(RAW | {"out": str(tmp_path / "run")}), {})

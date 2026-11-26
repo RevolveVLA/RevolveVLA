@@ -149,6 +149,9 @@ def sim_docker_args(name, gui=False, domain=0, out=None, mounts=()):
     for d in ("gz_kura", "ros_gz_ws"):
         if not (REPO / "ThirdParty" / d / "install" / "setup.bash").is_file():
             sys.exit("revolve sim: not built: ./revolve build simulator")
+    from revolve_common import sim_guard
+    if stale := sim_guard.problem(REPO):
+        sys.exit(f"revolve sim: {stale}")
     (REPO / "runs").mkdir(exist_ok=True)
     args = ["docker", "run", "--rm", "--init", "--name", name, "--gpus", "all", "--network", "host", "--ipc", "host",
             "-u", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "REVOLVE_REPO=/repo",

@@ -30,7 +30,7 @@ and the `arm` pose. `--list-randomisers` prints their ranges for a task and robo
 | Scene instance | `<out>/<split>/scene_<seed>/scene.yaml` | the simulator (`--scene`) |
 | Episode results and bags | `<out>/<split>/scene_<seed>/episode_<n>.json`, `episode_<n>_bag/`, `episode_<n>_gz.log` (written by the simulator) | dataset |
 | Try log per scene | `<out>/<split>/scene_<seed>/datagen.json` | datagen, when it resumes |
-| Manifest | `<out>/manifest.json`: one entry per episode attempted, with `passed` copied from the result | dataset |
+| Manifest | `<out>/manifest.json`: one entry per episode attempted, with `passed` copied from the result, and false when the episode's bag was not closed (no `metadata.yaml`); such a try is retried | dataset |
 | Run state and report | `<out>/state.json`, `<out>/report.md` | datagen (resume), you |
 | Logs | `<out>/logs/scene_<seed>.sim.log`, `.client.log` | you, when debugging |
 

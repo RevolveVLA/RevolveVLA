@@ -14,9 +14,9 @@ reaching into the simulator (see [Roles and boundaries](#3-roles-and-boundaries)
 > encoded by the policy). **FollowJointTrajectory goals leave no action in the bag, so they are not acceptable for
 > demonstrations.** MoveIt may still plan: time-sample its trajectory and stream the samples. `/<jtc>/controller_state`
 > stays recorded, as a diagnostic only. Also new in every bag: `/task/prompt` (the task's prompt). Changed: sections
-> 5.1-5.3, 7.2, 7.4, 11, 12, 13, 14, 15. In the datagen code on main: `plugins/moveit/robot_io.py` sends
-> FollowJointTrajectory goals (must change to streaming), `plugins/automoma/execute.py` already streams, and
-> `contract.py`'s `action_series` reads the controller_state reference (switch it to the streamed topics, section 7.4).
+> 5.1-5.3, 7.2, 7.4, 11, 12, 13, 14, 15. In the datagen code: the moveit expert (`plugins/moveit/robot_io.py`) and
+> `plugins/automoma/execute.py` stream the action, and `contract.py` reads the topics and the action from the robot's
+> Rosetta contract, so it fails the bags the dataset refuses.
 
 Contents
 
@@ -51,9 +51,10 @@ Status of the pipeline on this branch:
 |---|---|
 | Simulator (`components/simulator`) | Rewritten and tested: world from YAML, robot, controllers, evaluator, reset, recording. |
 | Specs (`specs/`, `common/revolve_common/specs.py`) | New scene / robot / task / sanity formats, validated by `./revolve validate`. |
-| Datagen (`components/datagen`) | **Old code, broken.** It is yours to replace with v2 (section 13). |
+| Datagen (`components/datagen`) | v2 code: a live ROS 2 client of one sim per scene instance, the `moveit` expert streaming the action, `./revolve datagen <spec> all` through sampling, generation, conversion to one dataset per split, and the bag check. Section 14 lists what is verified. |
+| Dataset (`components/dataset`) | Adapted: converts datagen's manifest (accepted episodes) into LeRobot datasets with the robot's Rosetta contract (`components/dataset/DATASET-v2.md`). |
 | Manager (`components/manager`, `revolve run/resume/status/stop`) | **Broken and removed from the CLI for now.** Datagen v2 is tested in isolation with its own `mock_manager.py`. |
-| Recovery, dataset, training, evaluation | Untouched, not yet adapted to the new simulator. |
+| Recovery, training, evaluation | Not covered by this document. |
 
 ## 2. What changed since the old datagen
 
@@ -550,10 +551,10 @@ consistent):
  "created": "2026-11-22T10:15:00Z",
  "episodes": [
   {"seed": 7, "scene": "scene_7/scene.yaml", "robot": "mobile_panda", "task": "open_fridge_door", "episode": 0,
-   "result": "scene_7/episode_0.json", "bag": "scene_7/episode_0_bag", "passed": false,
+   "result": "scene_7/episode_0.json", "bag": "scene_7/episode_0_bag", "passed": false, "split": "train",
    "datagen": {"expert": "moveit_ompl_pilz_v1", "attempt": 0, "wall_s": 41.2}},
   {"seed": 7, "scene": "scene_7/scene.yaml", "robot": "mobile_panda", "task": "open_fridge_door", "episode": 1,
-   "result": "scene_7/episode_1.json", "bag": "scene_7/episode_1_bag", "passed": true,
+   "result": "scene_7/episode_1.json", "bag": "scene_7/episode_1_bag", "passed": true, "split": "train",
    "datagen": {"expert": "moveit_ompl_pilz_v1", "attempt": 1, "wall_s": 38.7}}
  ],
  "counts": {"scenes": 1, "attempted": 2, "passed": 1}
@@ -561,6 +562,9 @@ consistent):
 ```
 
 * `passed` is copied from the result JSON. Nothing else decides acceptance.
+* `split` is the datagen spec's split of the scene (`job` for a job file). The dataset component labels each episode
+  with it and `--split S` builds one dataset per split from it (without the field it takes the first folder of the
+  scene path).
 * Retries: datagen may retry a scene instance (reset, new attempt) until it has `episodes_per_scene` passed
   episodes or a retry limit you choose. Failed episodes **stay on disk** and in the manifest with `passed: false`
   (they are useful for recovery).
@@ -804,26 +808,26 @@ favour of the old versions); keep only your datagen changes; then port datagen t
 
 ## 14. Definition of done for datagen v2
 
-- [ ] `components/datagen/` contains only v2 code: generator, randomizer (+ its config), `mock_manager.py`, tests,
+- [x] `components/datagen/` contains only v2 code: generator, randomizer (+ its config), `mock_manager.py`, tests,
       README; the old datagen code is deleted.
-- [ ] The randomizer writes scene instances that pass `./revolve validate <instance>` and start collision-free.
-- [ ] `mock_manager.py --workers N` (at least N = 1; N = 2 where the host allows) runs the randomizer, N
+- [x] The randomizer writes scene instances that pass `./revolve validate <instance>` and start collision-free.
+- [x] `mock_manager.py --workers N` (at least N = 1; N = 2 where the host allows) runs the randomizer, N
       (sim, generator) pairs with distinct `--name` / `--domain-id`, and merges one valid `manifest.json` (schema in
       section 8.4, every path existing).
-- [ ] Every episode goes through the contract only: `--no-autostart`, readiness via `/evaluator/state`,
+- [x] Every episode goes through the contract only: `--no-autostart`, readiness via `/evaluator/state`,
       `/evaluator/start`, `/simulator/reset` between episodes, relaunch per scene instance, `docker rm -f` teardown,
       no teleports, no bags written by datagen.
-- [ ] Episodes pass the evaluator (`passed: true`) for both tasks (`open_fridge_door` on `mobile_panda`,
+- [x] Episodes pass the evaluator (`passed: true`) for both tasks (`open_fridge_door` on `mobile_panda`,
       `open_drawer` on `mobile_so101_xl`) at a success rate you report; failed attempts are kept with
       `passed: false`.
-- [ ] The arm and gripper are commanded only by streamed single-point `joint_trajectory` messages (>= 30 Hz) and the
+- [x] The arm and gripper are commanded only by streamed single-point `joint_trajectory` messages (>= 30 Hz) and the
       base by continuous `cmd_vel` during every episode; no FollowJointTrajectory goals in an episode.
-- [ ] Every bag has the frozen topics (section 7.2), cameras JPEG at ~30 Hz, `/tf_static`, `/task/prompt`, messages on
+- [x] Every bag has the frozen topics (section 7.2), cameras JPEG at ~30 Hz, `/tf_static`, `/task/prompt`, messages on
       both `joint_trajectory` topics and `cmd_vel`, and a 30 Hz action series can be extracted from it (section 7.4).
-- [ ] All timing in sim time; works at real-time factor 1.
-- [ ] Tests: `./revolve test datagen` runs datagen's unit tests and one end-to-end `mock_manager.py` run on a real
+- [x] All timing in sim time; works at real-time factor 1.
+- [x] Tests: `./revolve test datagen` runs datagen's unit tests and one end-to-end `mock_manager.py` run on a real
       sim; `./revolve test simulator -- -k contract` still passes.
-- [ ] No assets, renders of PartNet assets, `runs/` content or credentials committed.
+- [x] No assets, renders of PartNet assets, `runs/` content or credentials committed.
 
 ## 15. File map
 

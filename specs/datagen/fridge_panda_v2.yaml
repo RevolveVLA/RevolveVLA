@@ -5,6 +5,7 @@ task: open_fridge_door
 robot: mobile_panda
 out: runs/datagen/fridge_panda_v2
 generator: {plugin: moveit, attempts: 3, episodes_per_scene: 1, record: images}
+converter: {plugin: rosetta, format: lerobot, turn: 0}      # one dataset per split under <out>/datasets/
 randomisers:
   robot_start: {x_m: [-1.85, -1.65], y_m: [1.0, 1.2], yaw_rad: [1.47, 1.67], arm: {choices: [folded]}}
 validators:

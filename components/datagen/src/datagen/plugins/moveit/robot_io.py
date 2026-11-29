@@ -1,7 +1,11 @@
 """The robot side of the MoveIt expert on a live sim (rclpy; imported inside the client container only): ground-truth base
-pose, door / slide joint, ramped base segments on cmd_vel, joint-trajectory goals to the arm and hand controllers, all in
-sim time and through the controllers' interfaces (DATAGEN-v2.md 5). It adds its subscriptions to the node of the
-`SimClient`, which is already spun by that client's executor."""
+pose, door / slide joint, ramped base segments on cmd_vel, and the arm and hand as single-point joint-trajectory messages on
+the controllers' topics, all in sim time and through the controllers' interfaces (DATAGEN-v2.md 5). The recorded action is
+what is streamed, so one thread publishes the base twist, the arm and the hand continuously at `motion.RATE_HZ` from the
+start of an episode to its end: a move installs the reference the stream follows, between moves the last one is held. A
+client that streams on its own (the automoma generator) starts its episode with `begin_episode(stream=False)`: no thread, and
+`twist` publishes at once. It adds its subscriptions to the node of the `SimClient`, which is already spun by that client's
+executor."""
 from __future__ import annotations
 
 import math
@@ -10,7 +14,7 @@ import time
 
 import numpy as np
 
-from . import motion
+from . import motion, stream
 from .geometry import rpy_matrix
 
 
@@ -23,15 +27,16 @@ class RobotIO:
         """`case`: {arm_controller, arm_joints, hand_controller, hand_joint}; `joint_topic` = (model, joint) of the door /
         drawer (its position is `articulation`)."""
         import rclpy
-        from control_msgs.action import FollowJointTrajectory
         from geometry_msgs.msg import TwistStamped
-        from rclpy.action import ActionClient
         from sensor_msgs.msg import JointState
         from tf2_msgs.msg import TFMessage
+        from trajectory_msgs.msg import JointTrajectory
         self.client, self.node, self.case = client, client.node, case
-        self._rclpy, self._twist_type, self._goal_type = rclpy, TwistStamped, FollowJointTrajectory
+        self._rclpy, self._twist_type, self._jt_type = rclpy, TwistStamped, JointTrajectory
         self._lock = threading.Lock()
         self._pose, self._joints, self.articulation = None, {}, None
+        self._twist, self._ref, self._thread, self._stop = (0.0, 0.0, 0.0), {}, None, threading.Event()   # the stream's state
+        self._stream_error = None
         self._seen = set(client.results)           # results already there: the episode being driven is a new one
         model, joint = joint_topic
         self.node.create_subscription(TFMessage, f"/model/{robot}/pose", self._on_pose, 50)
@@ -39,8 +44,9 @@ class RobotIO:
         self.node.create_subscription(JointState, f"/world/{world}/model/{model}/joint_state",
                                       lambda m: self._on_articulation(joint, m), 10)
         self.cmd = self.node.create_publisher(TwistStamped, "/omni_wheel_drive_controller/cmd_vel", 10)
-        self.arm = ActionClient(self.node, FollowJointTrajectory, f'/{case["arm_controller"]}/follow_joint_trajectory')
-        self.hand = ActionClient(self.node, FollowJointTrajectory, f'/{case["hand_controller"]}/follow_joint_trajectory')
+        self.pubs = {c: self.node.create_publisher(JointTrajectory, f'/{case[f"{c}_controller"]}/joint_trajectory', 10)
+                     for c in ("arm", "hand")}
+        self.joint_names = {"arm": list(case["arm_joints"]), "hand": [case["hand_joint"]]}
 
     # --- subscriptions
     def _on_pose(self, m) -> None:
@@ -59,14 +65,37 @@ class RobotIO:
             self.articulation = m.position[m.name.index(joint)]
 
     # --- state
-    def begin_episode(self) -> None:
-        """Results of earlier episodes no longer end this one."""
+    def begin_episode(self, stream: bool = True) -> None:
+        """Results of earlier episodes no longer end this one. Starts the stream (`stream`): zero twists, the arm and the hand
+        held where they are, until the expert moves them."""
         self._seen = set(self.client.results)
+        self.end_episode()
+        self._twist, self._stream_error = (0.0, 0.0, 0.0), None
+        if not stream:
+            return
+        names = [j for c in self.joint_names for j in self.joint_names[c]]
+        if not self.wait_for(lambda: all(j in self.joints() for j in names), 30):
+            raise RuntimeError("no /joint_states of the arm and hand joints")
+        now = self.joints()
+        self._ref, self._stop = {c: _hold(np.array([now[j] for j in n])) for c, n in self.joint_names.items()}, threading.Event()
+        self._thread = threading.Thread(target=self._stream, args=(self._stop,), daemon=True, name="moveit-stream")
+        self._thread.start()
+
+    def end_episode(self) -> None:
+        """Stops the stream (the next episode starts its own) and leaves the base with one zero twist."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(5.0)
+            self._thread = None
+            self._publish_twist((0.0, 0.0, 0.0))
 
     def check(self) -> None:
-        """EpisodeOver once the evaluator published the result of the episode being driven."""
+        """EpisodeOver once the evaluator published the result of the episode being driven; RuntimeError when the stream
+        thread died (the episode would run on with no action)."""
         if set(self.client.results) - self._seen:
             raise EpisodeOver()
+        if self._thread is not None and not self._thread.is_alive() and not self._stop.is_set():
+            raise RuntimeError(f"the action stream stopped: {self._stream_error or 'its thread ended'}")
 
     def phase(self):
         s = self.client.state()
@@ -105,13 +134,53 @@ class RobotIO:
             time.sleep(0.02)
         return pred()
 
-    # --- base
-    def twist(self, v) -> None:
+    # --- the stream
+    def _stream(self, stop: threading.Event) -> None:
+        """Publishes the twist and the arm and hand references at `motion.RATE_HZ` in sim time until `stop`."""
+        dt = 1.0 / motion.RATE_HZ
+        try:
+            nxt = 0.0
+            while not stop.is_set():
+                t = self.client.now()
+                if t == 0.0 or t < nxt:                     # no /clock yet, or not yet time for the next tick
+                    time.sleep(0.002)
+                    continue
+                nxt = t + dt if t > nxt + 5 * dt else nxt + dt        # a stall is not made up for
+                with self._lock:
+                    twist, refs = self._twist, {c: f(t) for c, f in self._ref.items()}
+                self._publish_twist(twist)
+                for c, q in refs.items():
+                    self._publish_point(c, q)
+        except Exception as e:                              # `check` raises it in the expert: the episode has no action
+            import sys
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+            self._stream_error = f"{type(e).__name__}: {e}"
+
+    def _publish_twist(self, v) -> None:
         m = self._twist_type()
         m.header.stamp = self.node.get_clock().now().to_msg()
         m.header.frame_id = "base_footprint"
         m.twist.linear.x, m.twist.linear.y, m.twist.angular.z = (float(c) for c in v)
         self.cmd.publish(m)
+
+    def _publish_point(self, channel: str, q) -> None:
+        """One single-point JointTrajectory (zero header stamp: "start now") reaching `q` in `stream.LEAD_S`."""
+        from builtin_interfaces.msg import Duration
+        from trajectory_msgs.msg import JointTrajectoryPoint
+        m = self._jt_type()
+        m.joint_names = self.joint_names[channel]
+        m.points = [JointTrajectoryPoint(positions=[float(x) for x in q],
+                                         time_from_start=Duration(sec=0, nanosec=int(stream.LEAD_S * 1e9)))]
+        self.pubs[channel].publish(m)
+
+    # --- base
+    def twist(self, v) -> None:
+        """The twist the stream publishes from now on (without a stream: published now)."""
+        with self._lock:
+            self._twist = tuple(float(c) for c in v)
+        if self._thread is None:
+            self._publish_twist(self._twist)
 
     def segment(self, direction, amount: float, rate: float) -> None:
         """A ramped constant body twist `direction` x peak rate covering `amount` (m or rad), then zero twists."""
@@ -135,26 +204,35 @@ class RobotIO:
         self.segment(*motion.translation(self.base()[1], goal_xy, v))
 
     # --- arm and hand
-    def goal(self, client, joints, q, duration: float) -> int | None:
-        """A single-point FollowJointTrajectory goal; blocks until its result -> error_code (0 = success)."""
-        g = self._goal_type.Goal()
-        g.trajectory.joint_names = list(joints)
-        from trajectory_msgs.msg import JointTrajectoryPoint
-        p = JointTrajectoryPoint()
-        p.positions = [float(x) for x in q]
-        p.time_from_start.sec, p.time_from_start.nanosec = int(duration), int((duration % 1) * 1e9)
-        g.trajectory.points = [p]
-        if not client.wait_for_server(timeout_sec=30):
-            raise RuntimeError("no trajectory action server")
-        h = client.send_goal_async(g)
-        if not self.wait_for(h.done, 30):
-            raise RuntimeError("trajectory goal not accepted")
-        r = h.result().get_result_async()
-        self.wait_for(r.done, 120)
-        return r.result().result.error_code if r.done() else None
+    def play(self, channel: str, path: stream.Path) -> None:
+        """Follows `path` (the arm or hand joints over time) on the stream, then holds its end; returns once the controller has
+        had `stream.SETTLE_S` to reach it. Each streamed point is the path `stream.LEAD_S` ahead, which it reaches in that time."""
+        t0 = self.client.now()
+        with self._lock:
+            self._ref[channel] = lambda now: path.at(now - t0 + stream.LEAD_S)
+        self.wait(path.duration + stream.SETTLE_S)
+        with self._lock:
+            self._ref[channel] = _hold(path.at(path.duration))
 
-    def move_arm(self, q, duration: float):
-        return self.goal(self.arm, self.case["arm_joints"], q, duration)
+    def current(self, channel: str) -> np.ndarray:
+        """Where the stream holds (or is moving) the arm or the hand now."""
+        with self._lock:
+            return np.asarray(self._ref[channel](self.client.now()))
 
-    def move_hand(self, q: float, duration: float):
-        return self.goal(self.hand, [self.case["hand_joint"]], [q], duration)
+    def follow(self, trajectory) -> None:
+        """A planned `trajectory_msgs/JointTrajectory` for the arm, time-sampled onto the stream (never a goal: DATAGEN-v2.md 5.2).
+        It starts from the reference held now, not from the measured joints it was planned from: the recorded action does not
+        step by the controller's tracking error."""
+        path = stream.from_points(trajectory.points, trajectory.joint_names, self.case["arm_joints"])
+        self.play("arm", path.starting_from(self.current("arm")))
+
+    def move_arm(self, q, duration: float) -> None:
+        self.play("arm", stream.min_jerk(self.current("arm"), q, duration))
+
+    def move_hand(self, q: float, duration: float) -> None:
+        self.play("hand", stream.min_jerk(self.current("hand"), [q], duration))
+
+
+def _hold(q):
+    q = np.asarray(q, dtype=float)
+    return lambda now: q

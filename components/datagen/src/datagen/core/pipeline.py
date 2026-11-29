@@ -5,8 +5,8 @@ skips decided seeds, a scene instance resumes from its own log (core/episodes.py
 state), manifest.json (DATAGEN-v2.md 8.4, derived from the scene logs at the end of every run, also an interrupted one),
 report.md, <split>/scene_<seed>/{scene.yaml, datagen.json, episode_<n>.json, episode_<n>_bag/}, logs/ (sim + client logs).
 A scene is one pool-walk pick: accepted when its sim episodes gave `spec.episodes.per_scene` evaluator-accepted ones, rejected
-(with the reason) otherwise; a split with `record: false` is only sampled and validated. `convert` is a seam: no Rosetta
-contract for the new bags yet, so it is skipped.
+(with the reason) otherwise; a split with `record: false` is only sampled and validated. `convert` hands each recorded
+split's accepted episodes to the converter, one dataset per split under `<out>/datasets/<split>`.
 
 `spec.run.workers` scenes run at a time (each its own sim + generator pair); every decision is still taken in the
 sequential order (pool.walk), so the state does not depend on it. A GUI run (not headless) has one window: 1 worker."""
@@ -27,7 +27,7 @@ from .interfaces import Check, Config, Converter, Generator, Instancer, Randomis
 from .spec import DatagenSpec, SplitSpec, check_limits
 
 STEPS = ("sample", "generate", "convert", "check")
-NO_CONVERT = "convert: skipped, no Rosetta contract for the new bags yet (DATAGEN-v2.md 7)"
+DATASETS = "datasets"       # <out>/datasets/<split>: the converter's output
 
 
 class PipelineError(DatagenError):
@@ -85,16 +85,26 @@ class Pipeline:
         if self.dry_run:
             return
         self.state.save()
-        dirs = [self.scene_dir(Config(s.name, seed)) for s in self.spec.splits if s.record
-                for seed in sorted(stats.seeds(stats.rec(self.state.data, s.name)))]
-        path = self.out / "manifest.json"
-        data = mf.build(self.out, self.spec.task, self.spec.robot, dirs, mf.created(path))
-        mf.write(path, data)
+        dirs = [d for d, _ in self._recorded_scenes()]
+        data = self._write_manifest()
         faults = sum(len(episodes.read(d)["faults"]) for d in dirs)
         counts = data["counts"]
         (self.out / "report.md").write_text(st.report(self.spec, self.state.data) + (
             f"\n{counts['passed']}/{counts['attempted']} episodes accepted in {counts['scenes']} scenes, "
             f"{faults} infrastructure relaunches\n" if counts["attempted"] else ""))
+
+    def _recorded_scenes(self, splits: Sequence[SplitSpec] | None = None) -> list[tuple[Path, str]]:
+        """(scene dir, split) of every scene decided in a recorded split, in split + seed order."""
+        return [(self.scene_dir(Config(s.name, seed)), s.name) for s in splits or self.spec.splits if s.record
+                for seed in sorted(stats.seeds(stats.rec(self.state.data, s.name)))]
+
+    def _write_manifest(self) -> dict:
+        """manifest.json, derived from the scene logs (episodes tagged with their split)."""
+        path = self.out / "manifest.json"
+        scenes = self._recorded_scenes()
+        data = mf.build(self.out, self.spec.task, self.spec.robot, [d for d, _ in scenes], mf.created(path), dict(scenes))
+        mf.write(path, data)
+        return data
 
     def _call(self, what: str, fn, *args):
         """Plugin call; a dry run only says what it would do."""
@@ -190,7 +200,33 @@ class Pipeline:
             self._said(f"generate {s.name}: {len(rec['used'])}/{s.target} accepted, {len(rec['rejected'])} rejected")
 
     def _convert(self, splits):
-        self.log(NO_CONVERT if self.plugins.converter else "convert: no converter in the spec, skipped")
+        """One dataset per recorded split from its accepted episodes (the manifest is written first: the converter reads it).
+        False when a split has none to convert or its conversion failed."""
+        conv = self.plugins.converter
+        if conv is None:
+            return self.log("convert: no converter in the spec, skipped")
+        if self.dry_run:
+            return self.log(f"[dry-run] convert {', '.join(s.name for s in splits if s.record)} with the converter")
+        manifest = self._write_manifest()
+        ok = True
+        for s in splits:
+            if not s.record:
+                continue
+            bags = [self.out / e["bag"] for e in manifest["episodes"] if e["passed"] and e["bag"] and e.get("split") == s.name]
+            res = Result.fail("no accepted episodes to convert") if not bags else self._convert_split(conv, s, bags)
+            self.log(f"convert {s.name}: {len(bags)} episodes -> {DATASETS}/{s.name}" if res.ok
+                     else f"convert {s.name}: FAIL {res.reason}")
+            ok &= res.ok
+        return ok
+
+    def _convert_split(self, conv: Converter, split: SplitSpec, bags: list[Path]) -> Result:
+        """One split's conversion; a converter that raises fails that split, not the others."""
+        try:
+            return conv.convert(bags, self.out / DATASETS / split.name, split.name)
+        except Interrupted:
+            raise
+        except Exception as e:
+            return Result.fail(f"{type(e).__name__}: {e}")
 
     def _check(self, splits):
         if self.dry_run:                    # nothing ran, so there is nothing to judge

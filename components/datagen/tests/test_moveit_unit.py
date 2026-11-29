@@ -197,7 +197,6 @@ class FakeRobot:
 
 
 def fake_robot(task, robot, **kw):
-    from revolve_common import specs
     S = setup.Setup(io=None, planner=None, **setup.load(BASE, task, robot, REPO))
     f = FakeRobot((-1.75, 1.1, math.pi / 2), np.array(kw.pop("bias", [0.002, 0.0, 0.0])), **kw)
     f.case, f.folded = S.case, S.robot.poses["folded"]

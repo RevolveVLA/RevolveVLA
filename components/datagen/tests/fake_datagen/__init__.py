@@ -6,7 +6,6 @@ seconds} (a slow expert; the scene dir exists while it sleeps), generator `delay
 `reject_seeds`. `KILL_AFTER = n` makes the generator raise KeyboardInterrupt on its (n+1)-th drive (a killed run; a spec
 param would change the spec hash). A subprocess (the CLI system tests) gets both through the environment:
 $FAKE_DATAGEN_KILL_AFTER, and its calls appended to $FAKE_DATAGEN_LOG."""
-import json
 import os
 import threading
 import time
@@ -17,7 +16,8 @@ from datagen.core.registry import register
 from datagen.core.spec import Range
 
 KILL_AFTER = int(os.environ["FAKE_DATAGEN_KILL_AFTER"]) if "FAKE_DATAGEN_KILL_AFTER" in os.environ else None
-CALLS = []      # ("drive"|"convert"|"validate", seed) in call order
+CALLS = []      # ("drive"|"convert"|"validate", seed) in call order ("convert": the number of episodes)
+CONVERTS = []   # (split, [bag names], out) of every convert call
 ACTIVE = {"now": 0, "peak": 0}      # generator drives running at once, and the most there were
 _LOCK = threading.Lock()
 
@@ -89,8 +89,9 @@ class FakeConverter(Converter):
     def __init__(self, spec, params):
         pass
 
-    def convert(self, episodes, out):
+    def convert(self, episodes, out, split=None):
         called("convert", len(episodes))
+        CONVERTS.append((split, [Path(e).name for e in episodes], str(out)))
         return Result()
 
 

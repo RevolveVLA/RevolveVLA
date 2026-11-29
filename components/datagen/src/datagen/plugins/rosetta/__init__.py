@@ -1,5 +1,5 @@
-"""Rosetta converter plugin: `converter: {plugin: rosetta, format: lerobot}` (a step the pipeline skips for now: no Rosetta
-contract for the new simulator's bags, DATAGEN-v2.md 7).
+"""Rosetta converter plugin: `converter: {plugin: rosetta, format: lerobot}` (the pipeline's convert step: one dataset per
+split, built from the bags by the dataset component with the robot's Rosetta contract).
 
 Rosetta is the ROS 2 <-> LeRobot bridge (ThirdParty/rosetta): components/dataset/launch.py convert -> revolve-dataset image
 (Rosetta's colcon install sourced) -> dataset.cli convert -> dataset/port.py -> rosetta_ros.offline.port -> LeRobot v3.0.

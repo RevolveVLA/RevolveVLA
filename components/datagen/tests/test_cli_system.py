@@ -40,7 +40,7 @@ def test_all_then_rerun(tmp_path):
     rc, out, err = datagen(tmp_path, "all", spec=spec)
     assert rc == 0, err
     assert "generate train: 3/3 accepted, 1 rejected" in out and "check target: PASS" in out
-    assert "convert: skipped" in out
+    assert "convert train: 3 episodes -> datasets/train" in out and "convert heldout" not in out     # heldout records nothing
     m = json.loads((tmp_path / "run" / "state.json").read_text())
     assert m["splits"]["train"]["rejected"][0]["reason"] == "0/1 accepted in 3 tries (last: timeout_s)"
     assert all(c["values"]["fake_datagen.y"] == 1.5 for c in m["splits"]["train"]["sampled"])      # override applied
@@ -210,7 +210,7 @@ def check_manifest(root, expect_passed=None):
     m = json.loads((root / "manifest.json").read_text())
     assert list(m) == ["task", "robot", "created", "episodes", "counts"] and m["created"].endswith("Z")
     for e in m["episodes"]:
-        assert list(e) == ["seed", "scene", "robot", "task", "episode", "result", "bag", "passed", "datagen"]
+        assert list(e) == ["seed", "scene", "robot", "task", "episode", "result", "bag", "passed", "split", "datagen"]
         assert list(e["datagen"]) == ["expert", "attempt", "wall_s"]
         assert (root / e["result"]).is_file() and (root / e["bag"]).is_dir() and not Path(e["result"]).is_absolute()
         assert e["passed"] == json.loads((root / e["result"]).read_text())["passed"]

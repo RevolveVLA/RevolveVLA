@@ -2,6 +2,7 @@
 no sim): step order, rejections, resume after a kill, exhaustion, dry run, changed spec refused, split filter, workers, the
 manifest.json derived from the scene logs."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -41,14 +42,13 @@ def drives(calls):
 def test_all_steps_in_order_and_outputs(tmp_path, calls):
     logs = []
     assert make(tmp_path, log=logs.append).run()
-    assert calls == [("drive", s) for s in (0, 1, 2)]               # train 3 scenes; heldout (record: false) runs no sim
+    assert calls == [("drive", s) for s in (0, 1, 2)] + [("convert", 3)]     # train 3 scenes; heldout (record: false) runs no sim
     m = load(tmp_path)
     assert [e["config"]["seed"] for e in m["splits"]["train"]["used"]] == [0, 1, 2]
     assert m["splits"]["train"]["used"][1]["generate"]["paths"] == {"scene": "train/scene_1/scene.yaml"}
     assert [e["config"]["seed"] for e in m["splits"]["heldout"]["used"]] == [20, 21]
     assert [(c["name"], c["ok"]) for c in m["checks"]] == [("target", True), ("split_disjoint", True)]
-    assert any(l.startswith("convert: skipped, no Rosetta contract") for l in logs)
-    assert not (tmp_path / "dataset").exists()
+    assert "convert train: 3 episodes -> datasets/train" in logs and not any("convert heldout" in l for l in logs)
     assert "| train | 3 | 3 | 0 |" in (tmp_path / "report.md").read_text()
     man = load(tmp_path, "manifest.json")
     assert man["counts"] == {"scenes": 3, "attempted": 3, "passed": 3}
@@ -109,8 +109,8 @@ def test_resume_after_a_kill_redoes_nothing_done(tmp_path, calls, monkeypatch):
     assert [e["config"]["seed"] for e in load(tmp_path)["splits"]["train"]["used"]] == [0, 1, 2]
     assert [(e["seed"], e["episode"]) for e in load(tmp_path, "manifest.json")["episodes"]] == [(0, 0), (1, 0), (2, 0)]
     calls.clear()
-    assert make(tmp_path).run()                                   # a finished run is a no-op
-    assert calls == []
+    assert make(tmp_path).run()                                   # a finished run drives nothing; the dataset resumes itself
+    assert drives(calls) == [] and calls == [("convert", 3)]
 
 
 def test_a_scene_resumes_from_its_own_log(tmp_path, calls):
@@ -298,3 +298,93 @@ def test_a_dry_run_says_what_it_would_do_and_claims_no_result(tmp_path):
     pipeline.Pipeline(spec, cli.build_plugins(spec, pipeline.STEPS), tmp_path / "o", dry_run=True, log=logs.append).run()
     assert not [l for l in logs if "accepted" in l]
     assert len([l for l in logs if l.startswith("sample")]) == 2 and len(logs) == len(set(logs))
+
+
+# ------------------------------------------------------------------ the convert step
+def converts(tmp_path, steps=pipeline.STEPS, **edits):
+    F.CONVERTS.clear()
+    pl = make(tmp_path, steps, **edits)
+    return pl.run(steps), list(F.CONVERTS)
+
+
+def test_convert_hands_each_recorded_split_its_accepted_bags_and_its_own_output(tmp_path):
+    raw = {"train": {"target": 2, "pool": {"initial": [0, 3], "replacement": [4, 9]}},
+           "val": {"target": 1, "pool": {"initial": [10, 12]}},
+           "heldout": {"target": 1, "pool": {"initial": [20, 24]}, "record": False}}
+    ok, got = converts(tmp_path, splits=raw, runner={"plugin": "fake", "fail_seeds": [1]})
+    assert ok
+    assert [(split, out) for split, _, out in got] == [("train", str(tmp_path / "datasets" / "train")),
+                                                       ("val", str(tmp_path / "datasets" / "val"))]
+    man = load(tmp_path, "manifest.json")
+    assert {e["split"] for e in man["episodes"]} == {"train", "val"}               # the dataset labels episodes by it
+    train = [e for e in man["episodes"] if e["split"] == "train" and e["passed"]]
+    assert [bags for split, bags, _ in got if split == "train"] == [[Path(e["bag"]).name for e in train]]
+    assert len(train) == 2 and [len(b) for _, b, _ in got] == [2, 1]               # a failed scene's bag is not handed over
+
+
+def test_convert_alone_uses_what_an_earlier_run_decided_and_a_split_filter_limits_it(tmp_path):
+    make(tmp_path, ["sample", "generate"]).run()
+    ok, got = converts(tmp_path, ["convert"])
+    assert ok and [s for s, _, _ in got] == ["train"]
+    pl = make(tmp_path, ["convert"])
+    F.CONVERTS.clear()
+    assert pl.run(["convert"], splits=["heldout"]) and F.CONVERTS == []                # record: false: nothing to convert
+
+
+def test_a_split_without_accepted_episodes_fails_the_step_and_calls_no_converter(tmp_path):
+    logs = []
+    pl = make(tmp_path, ["convert"], log=logs.append)                      # nothing generated yet: no passed episode
+    assert pl.run(["convert"]) is False and F.CONVERTS == [] and "convert train: FAIL no accepted episodes to convert" in logs
+
+
+def test_a_failing_converter_fails_the_run_but_the_other_splits_are_still_converted(tmp_path):
+    class Fails(F.FakeConverter):
+        def convert(self, episodes, out, split=None):
+            super().convert(episodes, out, split)
+            return F.Result.fail("dataset refused") if split == "train" else F.Result()
+    logs = []
+    spec = S.parse(RAW | {"splits": {"train": {"target": 1, "pool": {"initial": [0, 2]}},
+                                      "val": {"target": 1, "pool": {"initial": [10, 12]}}}})
+    plugins = cli.build_plugins(spec, pipeline.STEPS)
+    plugins.converter = Fails(spec, {})
+    F.CONVERTS.clear()
+    assert pipeline.Pipeline(spec, plugins, tmp_path, log=logs.append).run() is False
+    assert [s for s, _, _ in F.CONVERTS] == ["train", "val"] and "convert train: FAIL dataset refused" in logs
+
+
+def test_dry_run_convert_calls_nothing(tmp_path):
+    F.CONVERTS.clear()
+    logs = []
+    assert make(tmp_path / "d", dry_run=True, log=logs.append).run() and F.CONVERTS == []
+    assert any(l.startswith("[dry-run] convert train") for l in logs)
+
+
+def test_a_converter_that_raises_fails_its_split_and_the_others_are_still_converted(tmp_path):
+    class Raises(F.FakeConverter):
+        def convert(self, episodes, out, split=None):
+            super().convert(episodes, out, split)
+            if split == "train":
+                raise OSError("docker gone")
+            return F.Result()
+    logs = []
+    spec = S.parse(RAW | {"splits": {"train": {"target": 1, "pool": {"initial": [0, 2]}},
+                                      "val": {"target": 1, "pool": {"initial": [10, 12]}}}})
+    plugins = cli.build_plugins(spec, pipeline.STEPS)
+    plugins.converter = Raises(spec, {})
+    F.CONVERTS.clear()
+    assert pipeline.Pipeline(spec, plugins, tmp_path, log=logs.append).run() is False
+    assert [s for s, _, _ in F.CONVERTS] == ["train", "val"] and "convert train: FAIL OSError: docker gone" in logs
+    assert "convert val: 1 episodes -> datasets/val" in logs
+
+
+def test_an_interrupt_during_conversion_is_not_swallowed(tmp_path):
+    from datagen.core.interrupt import Interrupted
+
+    class Stops(F.FakeConverter):
+        def convert(self, episodes, out, split=None):
+            raise Interrupted(2)
+    spec = S.parse(RAW)
+    plugins = cli.build_plugins(spec, pipeline.STEPS)
+    plugins.converter = Stops(spec, {})
+    with pytest.raises(Interrupted):
+        pipeline.Pipeline(spec, plugins, tmp_path).run()

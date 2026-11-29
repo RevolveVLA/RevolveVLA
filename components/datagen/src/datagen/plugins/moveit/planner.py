@@ -1,7 +1,8 @@
 """MoveIt 2 planning for the expert (moveit_py, imported inside the client container only): OMPL to a joint goal, Pilz
-LIN / CIRC to a TCP pose, the planning scene from the scene's collision boxes in the base frame, execution through the
-robot's MoveIt controllers (the arm's FollowJointTrajectory). MoveIt plans in `base_footprint`; the TCP poses it takes are
-in that frame."""
+LIN / CIRC to a TCP pose, the planning scene from the scene's collision boxes in the base frame. A planned trajectory is
+handed to `execute` (RobotIO.follow), which time-samples and streams it: never MoveIt's own execution, whose
+FollowJointTrajectory goal leaves no action in the bag (DATAGEN-v2.md 5.2). MoveIt plans in `base_footprint`; the TCP poses
+it takes are in that frame."""
 from __future__ import annotations
 
 import numpy as np
@@ -10,12 +11,13 @@ from .geometry import quat
 
 
 class ArmPlanner:
-    def __init__(self, repo, robot: str, urdf: str, group: str, tcp: str, plan_frame: str, node_name: str):
-        """`urdf`: the sim's /robot_description (never re-run xacro: DATAGEN 6)."""
+    def __init__(self, repo, robot: str, urdf: str, group: str, tcp: str, plan_frame: str, node_name: str, execute):
+        """`urdf`: the sim's /robot_description (never re-run xacro: DATAGEN 6). `execute`: called with each planned
+        `trajectory_msgs/JointTrajectory`; returns when the arm has followed it."""
         from moveit.planning import MoveItPy
         from revolve_sim.moveit import moveit_params
         self.mp = MoveItPy(node_name=node_name, config_dict=moveit_params(repo, robot, urdf))
-        self.group, self.tcp, self.plan_frame = group, tcp, plan_frame
+        self.group, self.tcp, self.plan_frame, self.execute = group, tcp, plan_frame, execute
         self.arm = self.mp.get_planning_component(group)
         self.psm = self.mp.get_planning_scene_monitor()
         self.model = self.mp.get_robot_model()
@@ -58,7 +60,7 @@ class ArmPlanner:
 
     def run(self, planner: str, goal=None, pose=None, constraints=None, scale=None) -> bool:
         """Plan with the plan-request parameters `planner` (ompl_rrtc, pilz_lin, pilz_circ) to a RobotState `goal` or a TCP
-        `pose` (base frame), then execute -> success."""
+        `pose` (base frame), then execute (stream) it -> success."""
         from geometry_msgs.msg import PoseStamped
         from moveit.planning import PlanRequestParameters
         from moveit_msgs.msg import Constraints
@@ -77,7 +79,10 @@ class ArmPlanner:
         plan = self.arm.plan(single_plan_parameters=prp)
         if constraints is not None:
             self.arm.set_path_constraints(Constraints())
-        return bool(plan) and bool(self.mp.execute(plan.trajectory, controllers=[]))
+        if not plan:
+            return False
+        self.execute(plan.trajectory.get_robot_trajectory_msg().joint_trajectory)
+        return True
 
     def circ_constraint(self, center):
         """Pilz CIRC path constraint `center` (a point in the base frame): start and goal must be equidistant from it."""

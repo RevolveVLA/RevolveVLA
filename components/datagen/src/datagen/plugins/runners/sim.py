@@ -16,7 +16,7 @@ from datagen.core.episodes import SceneError
 from datagen.core.errors import DatagenError
 from datagen.core.registry import register
 from datagen.scene import base
-from revolve_common.sim_session import REPO, SimSession, StaleSimulator, check_install, stop_sims
+from revolve_common.sim_session import SimSession, StaleSimulator, check_install, stop_sims
 
 from .session_runner import RunnerStopped, SessionRunner
 

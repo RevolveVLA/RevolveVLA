@@ -5,14 +5,24 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-import numpy as np
 import pytest
 
 from datagen import contract
 
 GOLDEN = Path(__file__).parent / "data" / "contract_golden"
-ARM, HAND, CMD, CAM = "/arm_controller/controller_state", "/hand_controller/controller_state", "/omni/cmd_vel", "/cam/image/compressed"
-EXPECTED = ["/clock", "/tf_static", ARM, HAND, CMD, "/w/model/r/link/l/sensor/contact/contact", CAM]
+ARM, HAND, CMD, CAM = "/arm_controller/joint_trajectory", "/hand_controller/joint_trajectory", "/omni/cmd_vel", "/cam/image/compressed"
+ARM_STATE, HAND_STATE = "/arm_controller/controller_state", "/hand_controller/controller_state"
+EXPECTED = ["/clock", "/tf_static", ARM_STATE, HAND_STATE, ARM, HAND, CMD, "/w/model/r/link/l/sensor/contact/contact", CAM]
+ROBOT = Path(__file__).resolve().parents[3] / "specs" / "robots"
+CONTRACT = {                    # the shape of specs/robots/<r>/contract.yaml: observations, actions (one topic per channel), task
+    "x-image": {"channel": {"topic": "/anchor/only"}},
+    "observations": {"observation.images.cam": {"channel": {"topic": CAM, "type": "sensor_msgs/msg/CompressedImage"}}},
+    "actions": {"action": [
+        {"channel": {"topic": CMD, "type": "geometry_msgs/msg/TwistStamped"}, "select": ["twist.linear.x", "twist.angular.z"]},
+        {"channel": {"topic": ARM, "type": "trajectory_msgs/msg/JointTrajectory"}, "select": ["position.j2", "position.j1"]},
+        {"channel": {"topic": HAND, "type": "trajectory_msgs/msg/JointTrajectory"}, "select": ["position.f"]}]},
+    "tasks": {"task": {"channel": {"topic": "/task/prompt"}}},
+}
 
 
 @pytest.fixture
@@ -52,38 +62,78 @@ def test_a_missing_manifest_and_a_bad_instance_are_reported(out):
 
 
 # ------------------------------------------------------------------ bags
-def state(t, q):
-    return NS(header=NS(stamp=NS(sec=int(t), nanosec=int(t % 1 * 1e9))), reference=NS(positions=q))
+def twist(vx, wz=0.0):
+    return NS(twist=NS(linear=NS(x=vx, y=0.0, z=0.0), angular=NS(z=wz)))
 
 
-def twist(t, vx):
-    return NS(header=NS(stamp=NS(sec=int(t), nanosec=int(t % 1 * 1e9))), twist=NS(linear=NS(x=vx, y=0.0, z=0.0), angular=NS(z=0.0)))
+def point(*q, names=("j1", "j2")):
+    return NS(joint_names=list(names), points=[NS(positions=list(q))])
 
 
-def bag(cam_hz=30.0, drop=(), fmt="rgb8; jpeg compressed bgr8", span=2.0):
+def bag(cam_hz=30.0, drop=(), fmt="rgb8; jpeg compressed bgr8", span=2.0, action_hz=50.0):
     ts = [i * 0.001 for i in range(int(span * 1000))]
+    act = [i / action_hz for i in range(int(span * action_hz))]
     times = {t: list(ts) for t in EXPECTED if "contact" not in t}
-    times[CAM] = [i / cam_hz for i in range(int(span * cam_hz))]
-    msgs = {ARM: [state(t, [t, 0.0]) for t in ts], HAND: [state(t, [0.04]) for t in ts],
-            CMD: [twist(i / 30, 0.2) for i in range(int(span * 30))], CAM: [NS(format=fmt)] * 5}
+    times.update({CAM: [i / cam_hz for i in range(int(span * cam_hz))], ARM: act, HAND: act, CMD: act, "/task/prompt": [0.0]})
+    msgs = {ARM: [point(0.1 * t, t) for t in act], HAND: [point(0.04, names=("f",)) for _ in act],
+            CMD: [twist(0.2, 0.1) for _ in act], CAM: [NS(format=fmt)] * 5}
     types = {t: "T" for t in times if t not in drop}
     return types, times, msgs
 
 
 def check(images=True, **kw):
-    return contract.check_bag(*bag(**kw), EXPECTED, images)
+    return contract.check_bag(*bag(**kw), EXPECTED, images, CONTRACT)
 
 
 def test_a_good_bag_passes_and_reports_the_action_series():
     bad, rep = check()
     assert bad == [] and rep["camera_hz"] == {CAM: 30.0}
-    assert rep["action"]["hz"] == pytest.approx(30.0, abs=0.1) and rep["action"]["dims"]["cmd_vel"][1] == 3
+    assert rep["action"]["topic_hz"] == {CMD: 50.0, ARM: 50.0, HAND: 50.0}
+    assert rep["action"]["dims"] == {CMD: [rep["action"]["n"], 2], ARM: [rep["action"]["n"], 2], HAND: [rep["action"]["n"], 1]}
 
 
-def test_an_on_demand_topic_may_be_absent_but_others_may_not():
-    assert check(drop=[CMD])[0] == []
+def test_a_followjointtrajectory_style_bag_fails():
+    # the old expert: goals leave no joint_trajectory messages; only the controllers' own controller_state (a diagnostic)
+    for drop in ([ARM, HAND], [ARM], [HAND]):
+        types, times, msgs = bag(drop=drop)
+        for t in drop:
+            times.pop(t), msgs.pop(t)
+        bad = contract.check_bag(types, times, msgs, EXPECTED, True, CONTRACT)[0]
+        assert all(f"topic {t} missing" in bad for t in drop), bad
+        assert any("no action" in p for p in bad), bad
+
+
+def test_a_contract_topic_in_the_bag_without_messages_fails_and_none_is_on_demand_but_contacts():
+    types, times, msgs = bag()
+    times[CMD], msgs[CMD] = [], []
+    assert f"topic {CMD} has no messages" in contract.check_bag(types, times, msgs, EXPECTED, True, CONTRACT)[0]
+    assert f"topic {CMD} missing" in check(drop=[CMD])[0]
+    assert check(drop=["/task/prompt"])[0] == ["topic /task/prompt missing"]
     assert check(drop=["/clock"])[0] == ["topic /clock missing"]
     assert "topic /tf_static missing" in check(drop=["/tf_static"])[0]
+    assert check()[0] == []                     # the contact topic is in EXPECTED and in no bag
+
+
+def test_a_contract_topic_that_is_not_a_frozen_topic_is_required_too():
+    types, times, msgs = bag()
+    bad = contract.check_bag(types, times, msgs, [t for t in EXPECTED if t != ARM], True, CONTRACT)[0]
+    assert bad == []                            # still required, and present
+    del types[ARM]
+    assert f"topic {ARM} missing" in contract.check_bag(types, times, msgs, [t for t in EXPECTED if t != ARM], True, CONTRACT)[0]
+
+
+def test_the_action_must_be_streamed_at_30_hz_or_faster():
+    assert any(f"action {ARM} streamed at 20.0 Hz" in p for p in check(action_hz=20.0)[0])
+    assert check(action_hz=30.0)[0] == []
+
+
+def test_non_finite_actions_and_selects_the_messages_lack_are_problems():
+    types, times, msgs = bag()
+    msgs[CMD][3] = twist(float("nan"))
+    assert "action series has non-finite values" in contract.check_bag(types, times, msgs, EXPECTED, True, CONTRACT)[0]
+    types, times, msgs = bag()
+    msgs[HAND] = [point(0.04, names=("other",)) for _ in msgs[HAND]]
+    assert any("do not match the contract's select" in p for p in contract.check_bag(types, times, msgs, EXPECTED, True, CONTRACT)[0])
 
 
 def test_cameras_must_be_jpeg_at_about_30_hz():
@@ -92,14 +142,34 @@ def test_cameras_must_be_jpeg_at_about_30_hz():
     assert check(images=False, cam_hz=15.0, fmt="rgb8")[0] == []
 
 
-def test_no_controller_state_or_a_too_short_one_is_a_problem():
-    types, times, msgs = bag()
-    assert contract.check_bag(types, times, {**msgs, ARM: []}, EXPECTED, True)[0][-1].startswith("no controller_state")
-    assert "no action series" in check(span=0.02)[0][-1]
+def test_a_contract_without_actions_is_a_problem():
+    assert "the robot's contract has no action channels" in contract.check_bag(*bag(), EXPECTED, True, {"tasks": {}})[0]
 
 
-def test_action_series_holds_the_last_reference_and_zeroes_a_stale_twist():
-    st = {"j": [state(0.0, [1.0]), state(1.0, [2.0]), state(2.0, [3.0])]}
-    grid, s = contract.action_series(st, [twist(0.0, 0.5)], 0.0, 2.0)
-    assert len(grid) == 60 and s["j"][0, 0] == 1.0 and s["j"][-1, 0] == 2.0
-    assert s["cmd_vel"][0, 0] == 0.5 and s["cmd_vel"][-1, 0] == 0.0 and np.isfinite(s["cmd_vel"]).all()
+def test_action_series_decodes_by_the_contracts_select_and_holds_the_last_message_at_any_age():
+    acts = contract.channels(CONTRACT, "actions")
+    times = {CMD: [1.0], ARM: [0.0, 1.0], HAND: [0.5]}
+    msgs = {CMD: [twist(0.5, -0.1)], ARM: [point(1.0, 2.0), point(3.0, 4.0)], HAND: [point(0.02, names=("f",))]}
+    grid, s = contract.action_series(acts, times, msgs, 0.0, 3.0)
+    assert len(grid) == 90
+    assert s[CMD][0].tolist() == [0.0, 0.0] and s[CMD][-1].tolist() == [0.5, -0.1]        # zeros first, then held for 2 s
+    assert s[ARM][0].tolist() == [2.0, 1.0] and s[ARM][-1].tolist() == [4.0, 3.0]          # selected in the contract's order
+    assert s[HAND][0, 0] == 0.0 and s[HAND][-1, 0] == 0.02
+
+
+def test_contract_topics_skip_anchor_definitions_and_list_each_topic_once():
+    assert contract.contract_topics(CONTRACT) == [CAM, CMD, ARM, HAND, "/task/prompt"]
+
+
+@pytest.mark.parametrize("robot", sorted(p.name for p in ROBOT.iterdir() if (p / "contract.yaml").is_file()))
+def test_the_shipped_contracts_name_the_topics_the_dataset_requires(robot):
+    # datagen reads the topics the way components/dataset does (dataset.contract.topics): one file, one answer
+    import importlib.util
+    path = Path(contract.__file__).parents[3] / "dataset" / "src" / "dataset" / "contract.py"
+    spec = importlib.util.spec_from_file_location("dataset_contract_under_test", path)
+    dataset = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dataset)
+    c = contract.load_contract(contract.REPO, robot)
+    assert contract.contract_topics(c) == dataset.topics(c)
+    acts = [a["topic"] for a in contract.channels(c, "actions")]
+    assert acts and any(t.endswith("/joint_trajectory") for t in acts) and any(t.endswith("/cmd_vel") for t in acts)

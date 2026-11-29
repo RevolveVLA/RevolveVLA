@@ -3,6 +3,7 @@ task: open_fridge_door
 robot: mobile_panda
 out: runs/datagen/smoke_v2
 generator: {plugin: moveit, attempts: 3, episodes_per_scene: 1, record: images}
+converter: {plugin: rosetta, format: lerobot, turn: 0}      # one dataset per split under <out>/datasets/
 randomisers:
   robot_start: {x_m: [-1.8, -1.7], y_m: [1.05, 1.15], yaw_rad: [1.52, 1.62]}
 validators:

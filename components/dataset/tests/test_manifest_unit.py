@@ -63,7 +63,8 @@ def test_episode_fields(producer):
 
 
 def test_several_manifests_in_given_order(producer):
-    # DATASET-v2 6: several manifests in the order given, each in its own order; label manifest = the path as given
+    # DATASET-v2 6: several manifests in the order given, each in its own order; label manifest = the absolute path, so a dataset
+    # does not depend on the caller's directory
     a, b = producer(), producer()
     a0, a1 = a.episode(seed=1), a.episode(seed=1)
     b0, b1 = b.episode(seed=2), b.episode(seed=2)
@@ -95,8 +96,9 @@ def test_absolute_entry_paths(producer):
     assert resolved(plan.episodes[0].result) == resolved(e["result"])
 
 
-def test_relative_manifest_path_as_given(producer, tmp_path, monkeypatch):
-    # DATASET-v2 6: paths relative to the MANIFEST's directory (not the cwd); label manifest = the path as given
+def test_relative_manifest_path_is_made_absolute(producer, tmp_path, monkeypatch):
+    # DATASET-v2 6: paths relative to the MANIFEST's directory (not the cwd); label manifest = the absolute path, so a dataset
+    # does not depend on the caller's directory
     p = producer(root=tmp_path / "prod" / "datagen")
     e = p.episode()
     p.manifest()
@@ -104,7 +106,7 @@ def test_relative_manifest_path_as_given(producer, tmp_path, monkeypatch):
     plan = M.read(["prod/datagen/manifest.json"])
     assert plan.problems == []
     assert resolved(plan.episodes[0].bag) == resolved(tmp_path / "prod" / "datagen" / e["bag"])
-    assert plan.episodes[0].labels["manifest"] == "prod/datagen/manifest.json"
+    assert plan.episodes[0].labels["manifest"] == str(tmp_path / "prod" / "datagen" / "manifest.json")
 
 
 def test_turn_label(producer):

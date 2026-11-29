@@ -41,7 +41,7 @@ Status of the pipeline on this branch:
 | Simulator (`components/simulator`) | Rewritten and tested. Records one bag per episode with every topic the contract needs, including `/task/prompt`. |
 | Robot contracts (`specs/robots/<r>/contract.yaml`) | **Written and checked**: `./revolve validate` (against the robot and the simulator's topic list) and the simulator suite (Rosetta's own loader and decoders on real bags). |
 | Datagen (`components/datagen`, `components/datagen/DATAGEN-v2.md`) | Datagen v2: demonstrations on the new simulator, writes `manifest.json`. Its arm/gripper commands must stream (section 5.4). |
-| Dataset (`components/dataset`) | Dataset v2 (`components/dataset/README.md`); frame tolerance pending confirmation (section 8.3). |
+| Dataset (`components/dataset`) | Dataset v2 (`components/dataset/README.md`); frames per episode within 6 of the evaluator's duration (section 8.3). |
 | Recovery, training, evaluation, manager | Not adapted yet. Recovery and evaluation will write the same manifest schema (section 6). |
 
 ## 2. What changed, and why the old component cannot convert the new bags
@@ -297,7 +297,7 @@ parquet writer keeps the first row's schema):
 | `expert` | str | `entry.datagen.expert` (recovery: its equivalent, or `""`) |
 | `attempt` | int | `entry.datagen.attempt` (recovery: its equivalent, or -1) |
 | `turn` | int | `--turn K` |
-| `manifest` | str | the manifest's path as given on the command line |
+| `manifest` | str | the manifest's absolute path |
 
 Recovery and evaluation will write manifests with the same schema (an entry block named after the producer instead
 of `datagen`); keep the label extraction in one small, unit-tested function.
@@ -369,8 +369,8 @@ check results.
   record service call) and ends 38-109 ms after its end (the result is published, then 0.1 s wall, then the recorder
   stops), and the porter skips the ticks before every observation stream has a sample (1-3 ticks, the cameras come
   last). Expected frames from six real bags: -3, 0, +1, +2, +1, +2 relative to `floor(duration_s x 30)`
-  (the -3 on a heavily loaded host). Proposal (pending
-  the project owner's confirmation, record it in your PR): `abs(frames - floor(duration_s x 30)) <= 6` (0.2 s), plus
+  (the -3 on a heavily loaded host). Decision: `abs(frames - floor(duration_s x 30)) <= 6` (0.2 s,
+  `checks.FRAME_TOLERANCE`, recorded in each dataset's `revolve_dataset.json`), plus
   an exact internal check that the episode's frame count equals the porter's tick count over the bag's span minus its
   warmup ticks.
 * **Feature keys and shapes** vs the contract (images `(480, 480, 3)`, `observation.state` and `action` the contract's
@@ -399,7 +399,9 @@ Any problem -> non-zero exit, `problems` lists them (one string each, naming the
 
 Same inputs + same `<out>`: an existing finished dataset whose `meta/revolve_dataset.json` lists exactly these inputs
 is kept (exit 0, `"resumed": true`). Anything else: rebuild from scratch in `<out>.partial/` (LeRobot's writer refuses
-an existing directory: remove a stale `.partial` first).
+an existing directory: remove a stale `.partial` first). Input paths (manifests, merge datasets) are stored absolute, so
+the key does not depend on the caller's directory. A run that is refused (bad arguments, failed input checks) leaves
+a finished dataset at `<out>` untouched; the earlier dataset is replaced only when the rebuild starts.
 
 ## 9. Merge
 
@@ -551,27 +553,27 @@ interface you build on), then your own build and tests.
 
 ## 14. Definition of done for dataset v2
 
-- [ ] `components/dataset/` contains only v2: Lyrical image (dependencies only), `build.sh` (Rosetta colcon-built
+- [x] `components/dataset/` contains only v2: Lyrical image (dependencies only), `build.sh` (Rosetta colcon-built
       against Lyrical into `ThirdParty/rosetta/install`, patches only from `ThirdParty/patches/rosetta/`), the
       converter, tests, README; the old code is deleted.
-- [ ] LeRobot 0.6.1 + torch verified on the image's Python (versions recorded in the Dockerfile and README).
-- [ ] `./revolve dataset convert --manifest M [--manifest M2 ...] [--split S] --turn K --out D` and `./revolve
+- [x] LeRobot 0.6.1 + torch verified on the image's Python (versions recorded in the Dockerfile and README).
+- [x] `./revolve dataset convert --manifest M [--manifest M2 ...] [--split S] --turn K --out D` and `./revolve
       dataset merge --out D DATASET...` work in the image, offline, CPU only; the HTTP job wrapper runs the same
       entrypoint.
-- [ ] Inputs: only passed manifest entries, in manifest order; fail closed on a missing bag / result, a non-passed
+- [x] Inputs: only passed manifest entries, in manifest order; fail closed on a missing bag / result, a non-passed
       result, a bag lacking a contract topic; no folder scanning; nothing re-judged.
-- [ ] Output: a LeRobot v3.0 dataset at `<out>` (built in `<out>.partial/`), `meta/rosetta_contract.yaml`,
+- [x] Output: a LeRobot v3.0 dataset at `<out>` (built in `<out>.partial/`), `meta/rosetta_contract.yaml`,
       `meta/revolve_dataset.json`, labels in `meta/episodes`; `LeRobotDataset` loads it and decodes its last frame.
-- [ ] Checks: frames vs `duration_s` (tolerance as agreed, section 8.3), features vs the contract, task == prompt,
+- [x] Checks: frames vs `duration_s` (tolerance 6 frames, section 8.3), features vs the contract, task == prompt,
       labels read back, episode count; result JSON `{dataset, episodes, frames, problems}`; non-zero exit and nothing
       at `<out>` on any problem.
-- [ ] Merge: fails closed unless contracts are byte-identical and fps / features / task match; labels preserved.
-- [ ] Resume: same inputs + out keeps the finished dataset.
-- [ ] Tests (`./revolve test dataset`): unit tests (manifest parsing, labels, checks, split, fail-closed cases) and
+- [x] Merge: fails closed unless contracts are byte-identical and fps / features / task match; labels preserved.
+- [x] Resume: same inputs + out keeps the finished dataset.
+- [x] Tests (`./revolve test dataset`): unit tests (manifest parsing, labels, checks, split, fail-closed cases) and
       at least one real conversion of a simulator-recorded bag (section 11) per supported robot you have bags for,
       plus a merge.
-- [ ] `./revolve validate` and `./revolve test simulator -- -k "contract or rosetta"` still pass.
-- [ ] No bags, datasets, renders, `runs/` content, tokens or Hub pushes.
+- [ ] `./revolve validate` passes (checked); `./revolve test simulator -- -k "contract or rosetta"` not rerun on this branch.
+- [x] No bags, datasets, renders, `runs/` content, tokens or Hub pushes.
 
 ## 15. File map
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,16 +43,22 @@ class Plan:
     problems: list[str] = field(default_factory=list)
 
 
+def absolute(p) -> str:
+    """p against the current directory, symlinks not resolved: the one spelling stored in labels and resume keys."""
+    return os.path.abspath(p)
+
+
 def _path(base: Path, p) -> Path:
     p = Path(p)
     return p if p.is_absolute() else base / p
 
 
 def read(manifests, split=None, turn=0) -> Plan:
-    """manifests: paths as given on the command line (each becomes the `manifest` label). -> the passed entries of
-    split `split` (all splits if None), manifests in the given order, each in its own order."""
+    """manifests: paths from the command line, made absolute (each becomes the `manifest` label, so a dataset does not
+    depend on the caller's directory). -> the passed entries of split `split` (all splits if None), manifests in the
+    given order, each in its own order."""
     plan = Plan()
-    for m in manifests:
+    for m in map(absolute, manifests):
         try:
             raw = Path(m).read_bytes()
             doc = json.loads(raw)

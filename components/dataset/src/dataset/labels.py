@@ -10,7 +10,7 @@ own columns), so `LeRobotDataset(...).meta.episodes` carries them (DATASET-v2.md
   expert    datagen.expert (recovery: its `expert`, else "")
   attempt   datagen.attempt (recovery: its `attempt`, else -1)
   turn      --turn K
-  manifest  the manifest's path as given on the command line
+  manifest  the manifest's absolute path
 
 Fixed types, never null: LeRobot's metadata parquet writer keeps the first row's schema. Pure Python."""
 from __future__ import annotations

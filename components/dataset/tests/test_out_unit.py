@@ -1,15 +1,15 @@
 """Who owns --out (dataset.cli convert and merge, DATASET-v2.md sections 3, 7, 8.5): <out> must be missing, empty or
 a dataset of this component (a readable meta/revolve_dataset.json), <out>.partial missing, empty or a build directory
 of this component, and neither may be or hold an input. Otherwise the command exits 1 with an `out:` problem and
-touches nothing. Once the out check passes, a finished dataset at <out> that the inputs do not resume is removed
-before anything can fail, so a failed rebuild never leaves the earlier dataset behind."""
+touches nothing. A run that is refused later (the manifests, the inputs, a merge input) leaves a finished dataset at
+<out> exactly as it was. Only when the build starts is an earlier dataset at <out> replaced."""
 import json
 import os
 from pathlib import Path
 
 import pytest
 
-from conftest import cli_main, convert_argv, fake_dataset, refused, snapshot, write_manifest
+from conftest import cli_main, convert_argv, fake_dataset, last_json_line, refused, snapshot, write_manifest
 from dataset.layout import PARTIAL_MARK, partial
 
 HAND = "/panda_hand_controller/joint_trajectory"
@@ -229,27 +229,29 @@ def test_partial_with_the_build_mark_is_accepted(capsys, producer, tmp_path):
 
 # ------------------------------------------------------------------ convert: a stale dataset at <out>
 
-def test_stale_dataset_removed_when_the_manifest_fails(capsys, producer, tmp_path):
-    # the manifest stage fails (a missing result) before resume is decided: nothing at <out> afterwards
+def test_finished_dataset_kept_when_the_manifest_fails(capsys, producer, tmp_path):
+    # the manifest stage fails (a missing result): the run is refused, the finished dataset at <out> is untouched
     p = producer()
     p.episode(result=False)
     m = p.manifest()
     out = fake_dataset(tmp_path / "ds")
+    before = snapshot(out)
     probs = refused(*cli_main(capsys, convert_argv([m], out)), "inputs:")
     assert not any(x.startswith("out:") for x in probs), probs
-    assert not out.exists(), "a stale dataset must not survive a failed rebuild"
+    assert snapshot(out) == before, "a refused run must not touch the finished dataset"
     assert not partial(out).exists()
 
 
-def test_stale_dataset_removed_when_a_bag_lacks_a_topic(capsys, producer, tmp_path):
-    # the inputs are not a resume (another turn), then the bag check fails: nothing at <out> afterwards, so a caller
-    # reading <out>/meta/info.json cannot take the earlier dataset
+def test_finished_dataset_kept_when_a_bag_lacks_a_topic(capsys, producer, tmp_path):
+    # the inputs are not a resume (another turn), then the bag check refuses the run: the earlier dataset stays, and
+    # the exit code and the `inputs:` problem say that this run produced nothing
     p = producer()
     p.episode(drop=(HAND,))
     m = p.manifest()
     out = fake_dataset(tmp_path / "ds", inputs={"manifests": [str(m)], "turn": 0})
+    before = snapshot(out)
     refused(*cli_main(capsys, convert_argv([m], out, turn=1)), "inputs:")
-    assert not out.exists()
+    assert snapshot(out) == before
 
 
 # ------------------------------------------------------------------ convert: <out> through a symlink
@@ -327,11 +329,83 @@ def test_merge_out_is_a_foreign_dir(capsys, tmp_path):
     refused_untouched(*cli_main(capsys, ["merge", "--out", out, a, b]), out, before)
 
 
-def test_merge_stale_dataset_removed_when_inputs_fail(capsys, tmp_path):
-    # <out> is a finished merge of other inputs and an input is no dataset: a `merge:` problem, nothing at <out>
+def test_merge_finished_dataset_kept_when_inputs_fail(capsys, tmp_path):
+    # <out> is a finished merge of other inputs and an input is no dataset: a `merge:` problem, <out> untouched
     a = fake_dataset(tmp_path / "A")
     out = fake_dataset(tmp_path / "merged", kind="merge", inputs={"datasets": ["elsewhere"]})
+    before = snapshot(out)
     probs = refused(*cli_main(capsys, ["merge", "--out", out, a, tmp_path / "missing"]), "merge:")
     assert not any(x.startswith("out:") for x in probs), probs
-    assert not out.exists()
+    assert snapshot(out) == before
     assert snapshot(a) is not None
+
+
+# ------------------------------------------------------------------ a finished dataset survives a refused rerun
+
+@pytest.mark.parametrize("bad", ["bad_split", "no_passed_entry", "missing_manifest"])
+def test_finished_dataset_survives_a_rerun_with_a_bad_argument(capsys, producer, tmp_path, bad):
+    # the same <out> is rerun with an argument that is refused: exit 1, the finished dataset byte for byte as before
+    p = producer()
+    p.episode()
+    m = p.manifest()
+    out = fake_dataset(tmp_path / "ds")
+    before = snapshot(out)
+    if bad == "bad_split":
+        argv = convert_argv([m], out, "--split", "no-such-split")
+    elif bad == "no_passed_entry":
+        argv = convert_argv([p.manifest("none.json", entries=[])], out)
+    else:
+        argv = convert_argv([tmp_path / "gone.json"], out)
+    refused(*cli_main(capsys, argv), "inputs:")
+    assert snapshot(out) == before
+    assert not partial(out).exists()
+
+
+# ------------------------------------------------------------------ the resume key does not depend on the cwd
+
+def test_merge_resume_is_found_from_any_cwd(capsys, tmp_path, monkeypatch):
+    # the same inputs named relative to two different directories: the finished merge is kept both times
+    import hashlib
+    a, b = fake_dataset(tmp_path / "A"), fake_dataset(tmp_path / "B")
+    sums = [hashlib.sha256((d / "meta" / "revolve_dataset.json").read_bytes()).hexdigest() for d in (a, b)]
+    out = fake_dataset(tmp_path / "merged", kind="merge", inputs={"datasets": [str(a), str(b)], "summary_sha256": sums})
+    (tmp_path / "sub").mkdir()
+    for cwd, args in ((tmp_path, ["A", "B"]), (tmp_path / "sub", ["../A", "../B"])):
+        monkeypatch.chdir(cwd)
+        before = snapshot(out)
+        rc, text = cli_main(capsys, ["merge", "--out", os.path.relpath(out, cwd), *args])
+        assert rc == 0, text
+        assert last_json_line(text).get("resumed") is True
+        assert snapshot(out) == before
+
+
+def test_convert_resume_key_is_absolute_and_cwd_independent(capsys, producer, tmp_path, monkeypatch):
+    # the recorded manifest paths are absolute, so one input named from two directories is one resume key
+    from dataset import cli
+    p = producer(root=tmp_path / "prod")
+    p.episode()
+    m = p.manifest()
+    keys = []
+
+    def capture(out, kind, inputs):
+        keys.append(inputs)
+        raise cli.Refused(["inputs: stop here"])
+    monkeypatch.setattr(cli, "resume", capture)
+    out = tmp_path / "ds"
+    for cwd, rel_m in ((tmp_path, "prod/manifest.json"), (tmp_path / "prod", "manifest.json")):
+        monkeypatch.chdir(cwd)
+        cli_main(capsys, convert_argv([rel_m], out))
+    assert len(keys) == 2 and keys[0] == keys[1], keys
+    assert keys[0]["manifests"] == [str(m)]
+
+
+def test_merge_input_without_labels_is_refused_before_the_build(capsys, tmp_path, monkeypatch):
+    # an input without labels/* columns: a `labels:` problem, reported before <out> is replaced
+    from dataset import cli
+    a, b = fake_dataset(tmp_path / "A"), fake_dataset(tmp_path / "B")
+    out = fake_dataset(tmp_path / "merged", kind="merge", inputs={"datasets": ["elsewhere"]})
+    before = snapshot(out)
+    monkeypatch.setattr(cli.G, "incompatible", lambda ins: [])
+    monkeypatch.setattr(cli, "load_summary", lambda p, problems: dict(lengths=[3], labels=None if p == b else [{}]))
+    refused(*cli_main(capsys, ["merge", "--out", out, a, b]), "labels:")
+    assert snapshot(out) == before

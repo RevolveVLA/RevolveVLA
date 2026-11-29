@@ -47,8 +47,10 @@ Rosetta drops, frames per episode more than 6 away from floor(duration_s x 30) o
 wrong features, task or labels. An action stream that starts after the first frame only gives a warning for
 now. `D` must be empty, missing or this component's dataset, and must not hold an input.
 
-Exit codes: 0 the dataset is at `D`; 1 a problem, listed on stderr and in the result line (nothing is left at `D`
-once the `D` check has passed); 2 a bad command line.
+Exit codes: 0 the dataset is at `D`; 1 a problem, listed on stderr and in the result line; 2 a bad command line.
+A refused run (bad arguments, failed input checks) leaves a finished dataset at `D` as it was. Once a rebuild starts,
+the earlier dataset is replaced, so a failed build leaves nothing at `D`. The resume key stores absolute input paths,
+so the same inputs resume from any working directory.
 
 ## Test
 

@@ -12,8 +12,9 @@ entrypoint's own parser (cli.parser(): no abbreviated options), so the mounts ar
 Mounts: the repo read-only at /repo, with runs/ writable; Rosetta's install (ThirdParty/rosetta/install) read-only at
 /opt/rosetta/install, where it was built. The repo is also mounted at its own host path (runs/ writable there too),
 because manifests and the simulator's results carry host paths; so do paths outside the repo: each manifest's
-directory, each absolute bag or result path of a passed entry and each input dataset read-only, the output's parent
-directory and the job directory writable, all at their own paths (the real directory, and also where the argument
+directory (the manifest file alone when that directory holds the output's parent), each bag directory and result
+file of a passed entry and each input dataset read-only, the output's parent directory and the job directory
+writable, all at their own paths; an input under a writable directory is mounted read-only on top of it (the real directory, and also where the argument
 names it when that path goes through a symlink). The container runs as the calling user, in the
 caller's directory when that is inside the repo. res: {exit, wall_s, result (result.json), dir (the job dir)}."""
 from __future__ import annotations
@@ -76,19 +77,19 @@ def _parse(argv):
         raise LaunchError(msg[-1] if msg else f"bad arguments {list(argv)}") from None
 
 
-def _paths(argv, cwd: Path):
-    """-> (the canonical argv, with relative paths made absolute when cwd is outside the repo and values in --opt=value
-    form, read-only dirs, writable dirs; the dirs absolute as written). Parsed with the entrypoint's parser, so launch
+def _paths(argv, cwd: Path, job_dir=None):
+    """-> (the canonical argv, with every path made absolute and values in --opt=value form, read-only paths, writable
+    dirs; the paths absolute as written). Parsed with the entrypoint's parser, so launch
     mounts exactly the paths the entrypoint opens."""
     if not argv:
         return [], [], []
     a = _parse(argv)
-    in_repo = _under(cwd, REPO)
 
     def fix(x):
-        """-> (the argument as the entrypoint gets it, the absolute path as written: symlinks not resolved)."""
+        """-> (the argument as the entrypoint gets it, the absolute path as written: symlinks not resolved). Always
+        absolute: the entrypoint's resume key and records must not depend on the caller's directory."""
         p = Path(x)
-        return (str(p) if p.is_absolute() or in_repo else str(cwd / p)), Path(os.path.abspath(cwd / p))
+        return str(Path(os.path.abspath(cwd / p))), Path(os.path.abspath(cwd / p))
 
     out, out_p = fix(a.out)
     if _under(out_p.resolve(), REPO) and not _under(out_p.resolve(), REPO / "runs"):
@@ -100,9 +101,14 @@ def _paths(argv, cwd: Path):
         for m in a.manifest:
             arg, p = fix(m)
             args.append(f"--manifest={arg}")
-            ro.append(p.parent)
+            # the manifest's directory, unless that holds the writable output's parent: then the file alone
+            writable = [out_p.parent, out_p.parent.resolve(), REPO / "runs"]
+            if job_dir is not None:
+                writable += [Path(os.path.abspath(job_dir)), Path(job_dir).resolve()]
+            holds_writable = any(_under(w, p.parent) for w in writable)
+            ro.append(p if holds_writable else p.parent)
             plan = M.read([str(p)])
-            ro += [q.parent for e in plan.episodes for q in (e.bag, e.result)]
+            ro += [q for e in plan.episodes for q in (e.bag, e.result)]
         args += ([f"--split={a.split}"] if a.split is not None else []) + [f"--turn={a.turn}", f"--out={out}"]
     else:
         args = ["merge", f"--out={out}", "--"]
@@ -129,7 +135,7 @@ def docker_cmd(argv, cwd=None, job_dir=None) -> tuple[list[str], list[str]]:
     mode (--rm, -d, --name) and runs `[*options, *mode, *container(command)]`."""
     _check_build()
     cwd = Path(cwd or os.getcwd()).resolve()
-    args, ro, rw = _paths(argv, cwd)
+    args, ro, rw = _paths(argv, cwd, job_dir)
     if job_dir is not None:
         rw.append(Path(os.path.abspath(job_dir)))
     (REPO / "runs").mkdir(exist_ok=True)
@@ -139,7 +145,13 @@ def docker_cmd(argv, cwd=None, job_dir=None) -> tuple[list[str], list[str]]:
         cmd += ["-e", f"{k}={v}"]
     mounts = [(REPO, "/repo", "ro"), (REPO / "runs", "/repo/runs", "rw"), (REPO, str(REPO), "ro"),
               (REPO / "runs", str(REPO / "runs"), "rw"), (INSTALL, "/opt/rosetta/install", "ro")]
-    done = [REPO]
+    placed = [(Path(dst), mode) for _, dst, mode in mounts]
+
+    def covered_by(target):
+        """The mode of the deepest mount holding target, else None."""
+        hits = [(len(x.parts), mode) for x, mode in placed if _under(target, x)]
+        return max(hits)[1] if hits else None
+
     for d in rw:
         if not _under(d.resolve(), REPO):     # mounted at its own path: docker would create a missing one as root
             d.mkdir(parents=True, exist_ok=True)
@@ -148,9 +160,18 @@ def docker_cmd(argv, cwd=None, job_dir=None) -> tuple[list[str], list[str]]:
         if not real.exists():
             continue
         for target in dict.fromkeys((real, d)):     # the real directory at its own path and where argv names it
-            if not any(_under(target, x) for x in done):
+            same = [m for x, m in placed if x == target]
+            if same:        # one mount per destination: the same mode is already there, another cannot be layered
+                if mode not in same:
+                    raise LaunchError(f"{target} is both an input (read-only) and a writable directory "
+                                      f"(the output's parent or the job directory)")
+                continue
+            if mode == "ro" and any(m == "rw" and x != target and _under(x, target) for x, m in placed):
+                raise LaunchError(f"input {target} holds a writable directory (the output's parent or the job "
+                                  f"directory): it cannot stay read-only")
+            if covered_by(target) != mode:      # a read-only input under a writable parent is mounted on top of it
                 mounts.append((real, str(target), mode))
-                done.append(target)
+                placed.append((target, mode))
     for src, dst, mode in mounts:
         cmd += ["-v", f"{src}:{dst}:{mode}"]
     return cmd, [*ENTRY, *args]

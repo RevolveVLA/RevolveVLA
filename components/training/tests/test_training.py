@@ -17,7 +17,7 @@ import docker
 import httpx
 import pytest
 
-from conftest import GPU_MACHINE, REPO, RUN, load
+from conftest import GPU_MACHINE, RUN, episodes, load
 
 import launch as L
 
@@ -183,12 +183,12 @@ def test_checkpoint_written(runs):
     assert not (ck.parent / "ckpt.partial").exists()
 
 
-def test_finetune_last_starts_from_previous_weights(runs, numbers):
+def test_finetune_last_starts_from_previous_weights(runs, datasets, numbers):
     r, base = runs["t1"], runs["t0"]
     assert r["exit"] == 0, stdout(r)[-3000:]
     info = load(r["ckpt"] / "train.json")
     assert info["mode"] == "finetune_last" and info["init"] == L.cpath(runs["t0"]["ckpt"]) and info["episodes"] is None
-    assert "dataset.num_episodes=2" in stdout(r)
+    assert f"dataset.num_episodes={len(episodes(datasets['turn_1']))}" in stdout(r)
     # same first-window loss from base was losses(base)[0]; carried-over weights start well below it
     assert losses(r)[0][1] < losses(base)[0][1], (losses(r), losses(base))
     numbers["t1"] = dict(losses=losses(r), wall_s=r["wall_s"])
@@ -197,23 +197,20 @@ def test_finetune_last_starts_from_previous_weights(runs, numbers):
 def test_recovery_only_selects_recovery_episodes(runs, datasets, numbers):
     r = runs["t2"]
     assert r["exit"] == 0, stdout(r)[-3000:]
+    eps = episodes(datasets["turn_1"])
+    recovery = [e for e in eps if e["source"] == "recovery"]
+    assert recovery and len(recovery) < len(eps) and eps[0]["source"] == "demo", eps
     info = load(r["ckpt"] / "train.json")
-    assert info["mode"] == "finetune_recovery_only" and info["episodes"] == [1]
-    code, out = L.in_image(["python3", "-c", "import json; from lerobot.datasets import LeRobotDatasetMetadata as M; "
-                            f"m = M('revolve/dataset', root='{L.cpath(datasets['turn_1'])}'); "
-                            "print(json.dumps([[int(e['episode_index']), e['labels/source'], int(e['length'])] "
-                            "for e in m.episodes]))"])
-    assert code == 0, out
-    eps = json.loads(out.strip().splitlines()[-1])
-    assert [e[0] for e in eps if e[1] == "recovery"] == [1] and [e[1] for e in eps] == ["demo", "recovery"]
-    assert f"dataset.num_frames={eps[1][2]} " in stdout(r) and "dataset.num_episodes=1" in stdout(r)
-    numbers["t2"] = dict(episodes=info["episodes"], frames=eps[1][2], wall_s=r["wall_s"])
+    assert info["mode"] == "finetune_recovery_only" and info["episodes"] == [e["index"] for e in recovery]
+    frames = sum(e["frames"] for e in recovery)
+    assert f"dataset.num_frames={frames} " in stdout(r) and f"dataset.num_episodes={len(recovery)}" in stdout(r)
+    numbers["t2"] = dict(episodes=info["episodes"], frames=frames, wall_s=r["wall_s"])
 
 
 def test_serve_answers_one_inference(runs, numbers):
     s = runs["serve"]
     assert s["client"]["code"] == 0 and s["client"]["ok"], s["client"]
-    assert s["client"]["n_actions"] == 30 and s["client"]["action_dim"] == 11
+    assert s["client"]["n_actions"] == 30 and s["client"]["action_dim"] == s["client"]["dataset_action_dim"] == 11
     assert s["status"]["progress"]["ready"] and s["status"]["progress"]["chunks"] >= 1
     assert not s["ports"]                           # nothing published on the host
     assert s["stop"]["result"]["state"] == "cancelled"

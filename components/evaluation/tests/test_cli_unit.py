@@ -1,6 +1,6 @@
 """cli.py + core/pipeline.py on fake plugins (CPU): dry-run, stages, resume, exit codes, imports."""
 import json
-import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -55,9 +55,11 @@ def test_dry_run_prints_the_plan_and_touches_nothing(tmp_path, capsys):
     assert not (tmp_path / "run").exists() and calls(tmp_path) == []
 
 
-def test_dry_run_needs_no_plugin(tmp_path, capsys):
-    spec = SPEC | {"ckpt": {"source": "no_such_source"}, "judge": {"criterion": "nope"}}
-    assert evaluate(tmp_path, "--dry-run", spec=spec) == 0
+@pytest.mark.parametrize("bad", [{"ckpt": {"source": "no_such_source"}}, {"judge": {"criterion": "nope"}}])
+def test_a_dry_run_refuses_the_plugins_the_run_refuses_and_only_those_of_its_stages(tmp_path, capsys, bad):
+    assert evaluate(tmp_path, "--dry-run", spec=SPEC | bad) == 2 and evaluate(tmp_path, spec=SPEC | bad) == 2
+    assert evaluate(tmp_path, "sample", "--dry-run", spec=SPEC | bad) == 0          # the sample stage creates neither
+    assert not (tmp_path / "run").exists() and calls(tmp_path) == []
 
 
 def test_all_runs_the_stages_and_resumes(tmp_path, capsys):
@@ -111,7 +113,7 @@ def test_unknown_set_and_missing_ckpt_are_errors(tmp_path, capsys):
     assert evaluate(tmp_path, "--set", "nope") == 1 and "unknown set ['nope']" in capsys.readouterr().err
     assert evaluate(tmp_path, "rollout", spec={k: v for k, v in SPEC.items() if k != "ckpt"}) == 1
     assert "needs a `ckpt:`" in capsys.readouterr().err
-    assert evaluate(tmp_path, spec=SPEC | {"judge": {"criterion": "nope"}}) == 1
+    assert evaluate(tmp_path, spec=SPEC | {"judge": {"criterion": "nope"}}) == 2                  # an invalid spec
     assert "no judge plugin 'nope'" in capsys.readouterr().err
 
 
@@ -146,7 +148,7 @@ def test_importing_the_cli_pulls_no_docker_or_torch():
 
 
 def test_revolve_evaluate_dry_run_on_the_repo_spec():
-    r = subprocess.run([sys.executable, str(REPO / "revolve"), "evaluate", "specs/eval/fridge_panda_v2.yaml", "--dry-run"],
+    r = subprocess.run([sys.executable, str(REPO / "revolve"), "evaluate", "specs/eval/fridge_panda_v2.yaml", "sample", "--dry-run"],
                        capture_output=True, text=True, cwd=REPO)
     assert r.returncode == 0, r.stderr
     assert "[dry-run] set heldout" in r.stdout and "[dry-run] ckpt: local" in r.stdout
@@ -190,3 +192,18 @@ def test_stop_jobs_removes_the_runs_containers_through_common(tmp_path, monkeypa
     cli.stop_jobs(spec)
     assert seen == [sim_prefix(spec)] and sim_prefix(spec).startswith("ev-") and "removed 2 container(s)" in capsys.readouterr().err
     assert "datagen.containers" not in sys.modules
+
+
+def test_the_sim_prefix_names_the_resolved_out(tmp_path):
+    from evaluation.core.sims import sim_prefix
+
+    def prefix(root, spec=SPEC):
+        root.mkdir(exist_ok=True)
+        (root / "train.yaml").write_text(yaml.safe_dump(TRAIN))
+        (root / "spec.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
+        return sim_prefix(cli.load(str(root / "spec.yaml"), root))
+    a, b = tmp_path / "a", tmp_path / "b"
+    assert prefix(a) != prefix(b)                                   # one spec text, its relative out under two roots
+    assert prefix(a) == prefix(a)
+    assert prefix(b, SPEC | {"out": str(b / "run")}) == prefix(b)    # the same out, written absolute
+    assert all(re.fullmatch(r"ev-[0-9a-f]{6}", prefix(r)) for r in (a, b))

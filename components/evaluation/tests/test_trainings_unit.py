@@ -18,9 +18,9 @@ def root(tmp_path, monkeypatch):
 
 def test_the_default_plugin_reads_the_datagen_state(root):
     spec = T.make(root)
-    assert spec.training.plugin == "datagen" and sets.Training.load(spec, root).sampled_only
+    assert spec.training.plugin == "datagen" and sets.Training.load(spec).sampled_only
     T.training_state(spec, root, [(0, 0.0, "train/scene_0/scene.yaml")])
-    training = sets.Training.load(spec, root)
+    training = sets.Training.load(spec)
     assert [c.seed for c in training.configs("train")] == [0] and training.episodes == {}      # no manifest.json: no episodes
     assert training.base == root / "train_run" and training.path == root / "train_run" / "state.json"
 
@@ -31,13 +31,13 @@ def test_the_manifest_episodes_are_grouped_by_seed_with_absolute_paths(root):
                                     "result": f"train/scene_{seed}/episode_{n}.json", "bag": bag, "passed": bag is not None}
     T.training_state(spec, root, [(0, 0.0, None)], manifest=[episode(0, 1, None), episode(0, 2, "train/scene_0/episode_2_bag"),
                                                              episode(3, 1, "train/scene_3/episode_1_bag")])
-    eps = sets.Training.load(spec, root).episodes
+    eps = sets.Training.load(spec).episodes
     base = root / "train_run"
     assert sorted(eps) == [0, 3] and [e["episode"] for e in eps[0]] == [1, 2] and eps[0][0]["bag"] is None
     assert eps[0][1]["bag"] == str(base / "train/scene_0/episode_2_bag") and eps[3][0]["scene"] == str(base / "train/scene_3/scene.yaml")
     (base / "manifest.json").write_text("{not json")
     with pytest.raises(EvalError, match="cannot read its episodes"):
-        sets.Training.load(spec, root)
+        sets.Training.load(spec)
 
 
 # ------------------------------------------------------------------ the report

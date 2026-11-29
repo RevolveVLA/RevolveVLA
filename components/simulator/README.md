@@ -23,7 +23,7 @@ the simulator scores each episode and records it to a bag.
 
 | Output | Where it lands | Read by |
 |---|---|---|
-| Episode result | `<out>/episode_<n>.json`, also on `/evaluator/result`. Written last, so the episode is complete once it exists | datagen, evaluation |
+| Episode result | `<out>/episode_<n>.json`, also on `/evaluator/result`. Written last, so the episode is complete once it exists. `bag: null` with `bag_error` when the recorder failed at the stop | datagen, evaluation |
 | Episode bag | `<out>/episode_<n>_bag/`: rosbag2, MCAP, the topics in `config/record.yaml`, camera JPEGs with `--record images` | dataset (through Rosetta) |
 | gz server log | `<out>/episode_<n>_gz.log`, the episode's part of the log | you, when debugging |
 | Live scoring | `/evaluator/state` (JSON, 10 Hz) and the `/evaluator/start` service | datagen and evaluation clients |
@@ -32,6 +32,12 @@ the simulator scores each episode and records it to a bag.
 
 `<out>` defaults to `runs/sim/<time>_<task>/`. Episode numbers continue after the highest one already in `<out>`,
 so a relaunch into the same folder overwrites nothing.
+
+A rosbag2 recorder call that fails (no reply within 20 s at a start or 15 s at the stop, an error, or a bag left
+without its `metadata.yaml`) is a fault of the sim. A failed start runs no episode; a failed stop leaves the result
+with `bag: null` and `bag_error` and removes the broken bag. From then on `/evaluator/state` carries `fault` and
+every start is refused with `sim fault bag_fault: <why>`. The datagen and evaluation clients raise it as a
+`SimFault` (exit code 81) and relaunch the sim.
 
 ## Run
 
@@ -65,11 +71,11 @@ records the current source as what the install was built from, for an install yo
 REVOLVE_TEST_ROBOT=mobile_panda ./revolve test simulator    # one robot only
 ```
 
-Each test module starts its own sim container and runs a check script in it. They cover bring-up, control of
-every robot, a MoveIt smoke test, scoring, full MoveIt episodes for both tasks, the reset loop, the datagen
-contract and each robot's Rosetta contract on real bags. `test_cli.py`, `test_episode_unit.py` and
-`test_episode_numbers.py` need no Docker. `test_rosetta_contracts.py` needs the simulator image but no GPU. Logs
-go to `runs/test_simulator/<time>/`.
+Each test module starts its own sim container and runs a check script in it. They cover bring-up, control of every
+robot, a MoveIt smoke test, scoring, full MoveIt episodes for both tasks, the reset loop, the datagen contract,
+each robot's Rosetta contract on real bags, and a slow or dead rosbag2 recorder (its process frozen with SIGSTOP).
+`test_cli.py`, `test_episode_unit.py` and `test_episode_numbers.py` need no Docker. `test_rosetta_contracts.py`
+needs the simulator image but no GPU. Logs go to `runs/test_simulator/<time>/`.
 
 ## Files
 

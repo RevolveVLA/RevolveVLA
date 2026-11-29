@@ -3,7 +3,9 @@ task, robot, randomisers (the DR ranges), validators and training state; the eva
 those ranges.
 
 Every error names the yaml path of the offending key (datagen's SpecError); plugin params are the only free-form
-blocks. `hash` fingerprints the settings and the training spec's hash (not `out`, not `run`)."""
+blocks. `root` is what the spec's relative paths are relative to (the CLI's repo root, never the current directory);
+`out` is resolved against it when the spec is read, so the plugins see the absolute out. `hash` fingerprints the settings
+and the training spec's hash (not `out`, not `run`, not `root`)."""
 from __future__ import annotations
 
 import hashlib
@@ -87,8 +89,9 @@ class SetSpec:
 @dataclass(frozen=True)
 class EvalSpec:
     train: DatagenSpec
-    out: str
+    out: str                                            # absolute: resolved against `root`
     sets: Mapping[str, SetSpec]
+    root: Path                                          # what `out`, `train_manifest` and a local ckpt path are relative to
     train_manifest: str = ""                            # the `datagen` training plugin's state file (default <train.out>/state.json)
     training: PluginRef = PluginRef("datagen")          # where the training configs come from
     ckpt: CkptSpec | None = None                        # None only for a policy that needs none (the oracle, the expert)
@@ -102,9 +105,9 @@ class EvalSpec:
 
     @property
     def hash(self) -> str:
-        """Stable across yaml formatting / key order; changes with any setting except `out` and `run`."""
+        """Stable across yaml formatting / key order; changes with any setting except `out`, `run` and `root`."""
         d = asdict(self) | {"train": self.train.hash}
-        d.pop("out"), d.pop("run")
+        d.pop("out"), d.pop("run"), d.pop("root")
         if d["runner"]["aggregate"] is None:                # as before the field existed (an existing out keeps its hash)
             del d["runner"]["aggregate"]
         return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
@@ -227,12 +230,12 @@ def _check_pools(train: DatagenSpec, sets, at):
             taken.append((lo, hi, f"set {s.name!r}"))
 
 
-def parse(raw: Any, source: str = "<spec>", root: Path | None = None) -> EvalSpec:
-    """`root` (default cwd) is what the relative `train:` path is relative to."""
+def parse(raw: Any, source: str, root: Path) -> EvalSpec:
+    """`root` is what the spec's relative paths (`train:`, `out`, ...) are relative to."""
     d = _mapping(raw, source, required=("train", "sets", "out"),
                  optional=("train_manifest", "training", "ckpt", "policy", "rollout", "judge", "rollouts", "retries", "runner", "run"))
     train_path = Path(_str(d["train"], f"{source}.train"))
-    train = load_train(train_path if train_path.is_absolute() else (root or Path.cwd()) / train_path)
+    train = load_train(train_path if train_path.is_absolute() else root / train_path)
     raw_sets = _mapping(d["sets"], f"{source}.sets", free=True)
     if not raw_sets:
         _fail(f"{source}.sets", "needs at least one set")
@@ -240,7 +243,7 @@ def parse(raw: Any, source: str = "<spec>", root: Path | None = None) -> EvalSpe
     _check_pools(train, sets.values(), source)
     fields = {k: _plugin(d[k], f"{source}.{k}") for k in ("training", "policy", "rollout") if k in d}
     return EvalSpec(
-        train=train, out=_str(d["out"], f"{source}.out"), sets=sets,
+        train=train, out=str(root / _str(d["out"], f"{source}.out")), sets=sets, root=root,
         train_manifest=_str(d.get("train_manifest", f"{train.out}/state.json"), f"{source}.train_manifest"),
         ckpt=_ckpt(d["ckpt"], f"{source}.ckpt") if "ckpt" in d else None,
         judge=_judge(d.get("judge"), f"{source}.judge"),
@@ -248,7 +251,7 @@ def parse(raw: Any, source: str = "<spec>", root: Path | None = None) -> EvalSpe
         runner=_runner(d.get("runner", {}), f"{source}.runner"), run=_run(d.get("run", {}), f"{source}.run"), **fields)
 
 
-def load(path: str | Path, root: Path | None = None) -> EvalSpec:
+def load(path: str | Path, root: Path) -> EvalSpec:
     p = Path(path)
     try:
         raw = yaml.safe_load(p.read_text())

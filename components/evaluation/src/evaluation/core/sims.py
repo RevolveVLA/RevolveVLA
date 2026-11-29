@@ -1,4 +1,5 @@
-"""The names of a run's sim containers: `<prefix>-<k>` (and `-client`), so an interrupted run can remove exactly its own."""
+"""The names of a run's sim containers: `<prefix>-<k>` (and `-client`), so an interrupted run can remove exactly its own.
+The spec's `out` is absolute, so two clones running one spec do not share the prefix."""
 from __future__ import annotations
 
 import hashlib

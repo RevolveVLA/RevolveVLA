@@ -19,14 +19,18 @@ from . import sim_guard
 REPO = Path(__file__).resolve().parents[2]
 SIM_IMAGE = os.environ.get("REVOLVE_SIM_IMAGE", "revolve-simulator:latest")
 READY_TIMEOUT_S = 180
+START_TIMEOUT_S = 30.0                                  # a client's wait on /evaluator/start (the evaluator: BAG_START_S)
+FILES_TIMEOUT_S = 30.0                                  # a client's wait on a result file (the evaluator: BAG_STOP_S)
 NO_CLOCK, NO_CLOCK_LINES = "No clock received", 3       # a broken launch (DATAGEN section 12); 1-2 lines are a race
 DOMAINS = range(102, 233)                               # revolve sim derives its own from container names in 1..101
 
 # Faults: the sim or its wiring is broken, not the episode. exit code of a client that hit one (host: SimFault.from_exit)
 READY_TIMEOUT, RESET_FAILED, RESULT_TIMEOUT, FILES_TIMEOUT = "ready_timeout", "reset_failed", "result_timeout", \
     "files_timeout"
+BAG_FAULT = "bag_fault"                                 # the sim's own: its rosbag2 recorder failed
+SIM_FAULT_REPLY = "sim fault "                          # /evaluator/start refusing for one: "sim fault <kind>: <detail>"
 SIM_EXIT, CLOCK_FAULT = "sim_exit", "clock_fault"       # seen by the host only
-EXIT_CODES = {READY_TIMEOUT: 75, RESET_FAILED: 76, RESULT_TIMEOUT: 77, FILES_TIMEOUT: 78}
+EXIT_CODES = {READY_TIMEOUT: 75, RESET_FAILED: 76, RESULT_TIMEOUT: 77, FILES_TIMEOUT: 78, BAG_FAULT: 81}
 
 
 class SimFault(Exception):
@@ -119,7 +123,7 @@ def stop_sims(prefix: str, docker: Docker | None = None) -> int:
     return len(names)
 
 
-def wait_files(out, n: int, timeout_s: float = 30.0) -> dict:
+def wait_files(out, n: int, timeout_s: float = FILES_TIMEOUT_S) -> dict:
     """The parsed `<out>/episode_<n>.json`: once it exists the episode's files are complete (DATAGEN 4.3)."""
     f = Path(out) / f"episode_{n}.json"
     end = time.monotonic() + timeout_s
@@ -154,10 +158,12 @@ class SimSession:
                 "--domain-id", str(self.domain_id), *(["--gui"] if self.gui else [])]
 
     def start(self) -> None:
-        """Launch the sim (the log is appended: a relaunch keeps the earlier launches). Does not wait for ready.
+        """Launch the sim (the log is appended: a relaunch keeps the earlier launches). Does not wait for ready. `out`
+        is made here, as this user: the sim and the client both mount it, and a mount docker sets up first is root's.
         SimInfraError, nothing launched, when the installed revolve_sim is not the mounted source (sim_guard)."""
         check_install(self.repo)
         self.close()
+        self.out.mkdir(parents=True, exist_ok=True)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log, "a") as f:
             f.write(f"--- {time.strftime('%F %T')} {' '.join(self.argv())}\n")

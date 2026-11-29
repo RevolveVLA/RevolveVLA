@@ -2,16 +2,20 @@
 `--no-autostart`, `<set>/<seed>_sim/` as its `--out`, a leased container name + ROS domain), kept for the config's rollouts
 (`release` removes it): every episode runs in a client container beside it (`python3 -m evaluation.rollout_client`: reset the
 sim unless it is fresh, start the episode, stream the policy's actions, wait for the result). Retries are new episodes from
-the start (the same reset). A SimFault (clock fault, sim exit, ready / reset / result timeout) relaunches the sim (up to
-`infra_retries` per config) and runs the episode again: infrastructure faults are not failed episodes.
+the start (the same reset). A SimFault (clock fault, sim exit, ready / reset / result / files timeout, a failed rosbag2
+recorder) relaunches the sim (up to `infra_retries` per config) and runs the episode again: infrastructure faults are not
+failed episodes.
 
 The record is the evaluator's verdict (DATAGEN 4.3): passed, phases {name: status}, failed_phase, reason, duration_s, episode,
-bag, result_file; `error` when there is none: `wall limit` (the client ran over `wall_s`), `interrupted`, `infrastructure`, or
-the client's failure. Params (yaml `rollout: {plugin: sim, ...}`): `record` (images | no-images, default images: a policy needs
-the cameras, the oracle and the expert do not), `wall_s` (wall seconds per episode, 600), `ready_s` (wall seconds to be ready, 180),
+bag, result_file, and the policy's `notes` (the expert's: kept beside the verdict, an `error: ...` note included, as datagen
+keeps them); `error` when there is none: `wall limit` (the client ran over `wall_s`), `interrupted`, `infrastructure`, or the
+client's failure.
+
+Params (yaml `rollout: {plugin: sim, ...}`): `record` (images | no-images, default images: a policy needs the cameras, the
+oracle and the expert do not), `wall_s` (wall seconds per episode, 600), `ready_s` (wall seconds to be ready, 180),
 `infra_retries` (3), `lead_s` (0.1: time_from_start of each streamed point). Limits of the episode itself (budget, phase
-timeouts) are the task's. Only policies that bring their own actions (`client_only`: the oracle, the expert) run: a served checkpoint is
-blocked on the new simulator."""
+timeouts) are the task's. A policy's `client_args` choose the client: the oracle's bag, the expert's spec, a served checkpoint's
+service."""
 from __future__ import annotations
 
 import json
@@ -20,20 +24,17 @@ import sys
 import threading
 from pathlib import Path
 
-from datagen.core.spec import SpecError
 from revolve_common.sim_session import (REPO, DomainPool, RelaunchPolicy, SimFault, SimInfraError, SimSession,
                                         StaleSimulator, check_install, stop_sims)
 
 from ...core.errors import EvalError
-from ...core.interfaces import Rollout
+from ...core.interfaces import Rollout, failed_record, try_record
 from ...core.registry import REGISTRY
 from ...core.sims import sim_prefix
 from ...core.termination import LIMITS
 
 PARAMS = ("record", "wall_s", "ready_s", "infra_retries", "lead_s")
 CLIENT_SRC = ("/repo/components/evaluation/src", "/repo/components/datagen/src")   # in the client container (repo = /repo)
-BLOCKED = ("policy {name!r} is not available on the new simulator: a served checkpoint needs a v2 dataset, a retrained "
-           "checkpoint and a Rosetta contract for the new bag topics (use `policy: {{plugin: oracle}}` or `expert`)")
 
 
 class Failed(Exception):
@@ -104,23 +105,19 @@ class SimRollout(Rollout):
         return client.run(log, timeout=self.wall_s, watch=lambda: None if self.stopped.is_set() else session.check())
 
     # ---- Rollout
-    def validate(self, policy) -> None:
-        if not policy.client_only:
-            raise SpecError(BLOCKED.format(name=policy.name))
-
     def run(self, item, out, *, seed, runner, policy, ckpt, gui=False):
         out = Path(out).resolve()
         out.mkdir(parents=True, exist_ok=True)
-        base = dict(seed=seed, dir=str(out), policy=policy.name, ckpt=ckpt.path if ckpt else None, scene=str(item.scene))
         try:
             episode = self._episode(item, out, policy, gui)
             res = episode["result"]
-            record = dict(base, episode=episode["episode"], resets=episode["resets"], steps=episode.get("steps"),
-                          phases={p["name"]: p["status"] for p in res["phases"]}, failed_phase=res["failed_phase"],
-                          reason=res["reason"], check=res["check"], passed=bool(res["passed"]), duration_s=res["duration_s"],
-                          bag=res["bag"], result_file=res["result_file"], error=None)
+            record = try_record(seed, item, out, policy, ckpt, episode=episode["episode"], resets=episode["resets"],
+                                steps=episode.get("steps"), phases={p["name"]: p["status"] for p in res["phases"]},
+                                failed_phase=res["failed_phase"], reason=res["reason"], check=res["check"],
+                                passed=bool(res["passed"]), duration_s=res["duration_s"], bag=res["bag"],
+                                result_file=res["result_file"], notes=episode.get("notes"), error=None)
         except Failed as e:
-            record = dict(base, episode=None, phases=None, failed_phase=None, reason=None, passed=False, error=str(e))
+            record = failed_record(seed, item, out, policy, ckpt, str(e))
         (out / "rollout.json").write_text(json.dumps(record))
         return record
 

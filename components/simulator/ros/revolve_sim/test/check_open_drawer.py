@@ -9,7 +9,8 @@ pose from the gz ground truth; helpers from check_open_door.py.
             reachable only in the vertical plane of the shoulder pan axis, so the grasp point is the bar point in
             front of the shoulder (measured after the drive). MoveIt OMPL to the pre-grasp (PRE m back along the
             approach, IK seeded with SEED), Pilz LIN to the bar, more LINs until the TCP is DEPTH in front of the bar
-            centre and LIFT above it (within CENTRE_MM) (the fixed jaw pressed up against the bar)
+            centre and LIFT above it (within CENTRE_MM) (the fixed jaw pressed up against the bar); a LIN Pilz cannot
+            plan is planned once more at half the speed
   grasp:    close the moving jaw past the bar (the effort JTC squeezes at its clamp) until the evaluator leaves
             `grasp`
   open:     the base backs off along the slide (one ramped segment, PULL m at V_PULL) with the arm holding; hold
@@ -47,7 +48,8 @@ PRE = 0.10                       # pre-grasp: back along the approach [m]
 BAR_MARGIN = 0.05                # the grasp point stays this far inside the bar's ends [m]
 V_DRIVE, W_DRIVE = 0.3, 0.5
 PULL, V_PULL = 0.20, 0.05        # the base's back-off along the slide [m, m/s] (the task: >= 0.15 m for 1 s)
-LIN_SCALE = 0.1                  # Pilz LIN velocity / acceleration scaling (joint acceleration limits, see MOVEIT)
+LIN_SCALE = 0.1                  # Pilz LIN velocity / acceleration scaling (joint acceleration limits, see MOVEIT); a
+                                 # LIN Pilz cannot plan at it is planned once more at half (lin())
 CENTRE_MM, CENTRE_TRIES = 1.0, 4   # TCP on the bar within [mm] (handle x, z) before closing
 LIFT = 0.003                     # above the bar centre [m]: the fixed jaw's pad (8 mm under the TCP) 2 mm into the
                                  # bar's bottom (pressed against it)
@@ -137,7 +139,7 @@ def main():
                 sc.apply_collision_object(o)
             sc.current_state.update()
 
-    def run(params_name, goal=None, pose=None, scale=None):
+    def plan(params_name, goal=None, pose=None, scale=None):
         arm.set_start_state_to_current_state()
         if goal is not None:
             arm.set_goal_state(robot_state=goal)
@@ -148,10 +150,21 @@ def main():
         prp = PlanRequestParameters(mp, params_name)
         if scale is not None:
             prp.max_velocity_scaling_factor = prp.max_acceleration_scaling_factor = scale
-        plan = arm.plan(single_plan_parameters=prp)
-        if not plan:
-            return False
-        return bool(mp.execute(plan.trajectory, controllers=[]))
+        return arm.plan(single_plan_parameters=prp)          # falsy when not planned
+
+    def execute(made):
+        return bool(made) and bool(mp.execute(made.trajectory, controllers=[]))
+
+    def lin(pose):
+        """Pilz LIN to pose. Pilz checks the IK solutions along the line against the joint limits, and near some arm
+        poses (where the OMPL pre-grasp happens to leave the arm) one step needs a little more acceleration than the
+        limit even at LIN_SCALE (seen: shoulder_lift 3.098 rad/s^2, limit 3, PLANNING_FAILED). Half the scale halves
+        the speed and about quarters those accelerations, so such a LIN is planned once more at half."""
+        made = plan('pilz_lin', pose=pose, scale=LIN_SCALE)
+        if not made:
+            mark('lin_slower', scale=LIN_SCALE / 2)
+            made = plan('pilz_lin', pose=pose, scale=LIN_SCALE / 2)
+        return execute(made)
 
     ok = n.wait_for(lambda: n.states and n.states[-1]['ready'], 60)
     out['ready'] = ok
@@ -183,7 +196,7 @@ def main():
         g.update()
         mark('ik_pre', ok=bool(ik), along=round(along, 4),
              q=[round(float(v), 3) for v in g.get_joint_group_positions(group)])
-        out['pre_ok'] = ik and run('ompl_rrtc', goal=g)
+        out['pre_ok'] = bool(ik) and execute(plan('ompl_rrtc', goal=g))
         # centre the TCP on the bar in depth (the effort JTC leaves a few mm), then up by LIFT: a centred TCP leaves the
         # fixed jaw 1 mm under the bar, and the stiff arm does not give to the moving jaw's squeeze. The error at the
         # pre-grasp corrects the first LIN's target (the bar centre: the fixed jaw passes under the bar), then up to
@@ -195,7 +208,7 @@ def main():
         T_cmd = T_grasp.copy()
         T_cmd[:3, 3] -= xz @ e[[0, 2]] / 1000.0
         scene_boxes(T_b, skip_link=drawer_link)    # the bar goes between the jaws
-        out['lin_ok'] = out['pre_ok'] and run('pilz_lin', pose=T_inv @ T_cmd, scale=LIN_SCALE)
+        out['lin_ok'] = out['pre_ok'] and lin(T_inv @ T_cmd)
         goal = np.array([1000 * DEPTH, 1000 * LIFT])
         for _ in range(CENTRE_TRIES):
             n.wait(0.3)
@@ -205,7 +218,7 @@ def main():
             if not out['lin_ok'] or max(abs(err)) <= CENTRE_MM:
                 break
             T_cmd[:3, 3] -= xz @ err / 1000.0
-            out['lin_ok'] = run('pilz_lin', pose=T_inv @ T_cmd, scale=LIN_SCALE)
+            out['lin_ok'] = lin(T_inv @ T_cmd)
 
         # --- grasp
         tracing.set()

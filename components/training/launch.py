@@ -2,7 +2,6 @@
 
   res = train(dataset, out, mode=..., base=..., prev=None, steps=..., batch_size=..., backend="local",
               settings={}, save_every=None)      # -> out/ = the final checkpoint + train.json (+ out_<step>/)
-  res = train_from_spec(training, dataset, out, prev)   # the experiment's training block (specs.Training)
   job = start_train(...); res = finish(job)      # start = non-blocking; /status on job.ip():8000
   job = start_serve(ckpt, job_dir, network)      # policy server on an INTERNAL docker network only
   code, out = in_image(argv, gpu=False, network=None)   # one-off command (tests, parity)
@@ -19,13 +18,12 @@ not --internal: the server unpickles what clients send.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import pwd
-import sys
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 import docker
@@ -41,11 +39,44 @@ ENTRY = f"{SRC}/entry.py"
 HF = REPO / "cache" / "hf"
 ROSETTA = "/repo/ThirdParty/rosetta/policies/lerobot/lerobot_rosetta"
 GPU_HOST_ENV = "REVOLVE_GPU_MACHINE_HOST"
-_s = importlib.util.spec_from_file_location("sim_launch", REPO / "components" / "simulator" / "launch.py")
-sim_launch = sys.modules.setdefault("sim_launch", importlib.util.module_from_spec(_s))
-if not hasattr(sim_launch, "finish"):
-    _s.loader.exec_module(sim_launch)
-cpath, finish, Job, LABEL = sim_launch.cpath, sim_launch.finish, sim_launch.Job, sim_launch.LABEL
+LABEL = "revolve.component"
+
+
+def cpath(p) -> str:
+    """Host path under the repo -> its container path."""
+    p = Path(p).resolve()
+    return "/repo/" + str(p.relative_to(REPO)) if p != REPO else "/repo"
+
+
+@dataclass
+class Job:
+    container: object
+    dir: Path
+    timeout: float
+    t0: float
+
+    def ip(self):
+        self.container.reload()
+        ns = self.container.attrs["NetworkSettings"]
+        return ns.get("IPAddress") or next(n["IPAddress"] for n in ns["Networks"].values() if n.get("IPAddress"))
+
+
+def finish(job: Job) -> dict:
+    """Waits for the job's container (until job.timeout, then stops it), keeps its log, removes it.
+    -> {exit (None after a timeout), wall_s, result (result.json or None), dir}."""
+    c = job.container
+    try:
+        try:
+            code = c.wait(timeout=max(1.0, job.timeout - (time.time() - job.t0)))["StatusCode"]
+        except Exception:                      # timeout: the wrapper's SIGTERM path cancels the command
+            c.stop(timeout=20)
+            code = None
+        (job.dir / "container.log").write_bytes(c.logs())
+    finally:
+        c.remove(force=True)
+    f = job.dir / J.RESULT
+    return dict(exit=code, wall_s=round(time.time() - job.t0, 1), result=json.loads(f.read_text()) if f.is_file() else None,
+                dir=job.dir)
 
 
 def _arg(a) -> str:
@@ -127,13 +158,6 @@ def start_train(dataset, out, *, mode="finetune_last", base="lerobot/smolvla_bas
 
 def train(dataset, out, **kw) -> dict:
     return finish(start_train(dataset, out, **kw))
-
-
-def train_from_spec(training, dataset, out, prev=None, **kw) -> dict:
-    """training: the experiment's specs.Training block (mode, base, steps, batch_size, backend, backends)."""
-    return train(dataset, out, mode=training.mode, base=training.base, prev=prev, steps=training.steps,
-                 batch_size=training.batch_size, backend=training.backend,
-                 settings=training.backends.get(training.backend, {}), save_every=training.save_every, **kw)
 
 
 def start_serve(ckpt, job_dir, network, name=None, device="cuda", port=8080, timeout=24 * 3600.0) -> Job:

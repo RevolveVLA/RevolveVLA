@@ -5,10 +5,8 @@ checkpoint to the robot through Rosetta's policy server. It sits between dataset
 job runs in the `revolve-training` container under the shared job wrapper, on the local GPU, on a remote GPU
 machine over ssh, or on Modal.
 
-Status on main: `launch.py`, the host side, fails at import. It loads `components/simulator/launch.py`, which was
-removed with the old simulator. The image and the in-container `entry.py` do not need that file. Training also
-still reads datasets through the old dataset component (`labels.py`, repo id `revolve/dataset`) and has not moved
-to dataset v2 yet.
+Training reads a dataset v2 output (repo id `revolve/dataset`, episode labels in `meta/episodes`) as it is, and the
+launcher takes explicit arguments: no experiment spec defines a training block on main.
 
 ## Inputs
 
@@ -39,10 +37,10 @@ to dataset v2 yet.
 ./revolve build training      # the dependency image; nothing is built from source
 ```
 
-Then from Python, once `launch.py` imports again:
+Then from Python:
 
 ```
-launch.train(dataset, out, mode=M, steps=N, batch_size=B, backend="local")   # blocks until the job ends
+launch.train(dataset, out, mode=M, steps=N, batch_size=B, backend="local")   # blocks; -> {exit, wall_s, result, dir}
 job = launch.start_train(dataset, out, ...)                                   # same, without blocking
 job = launch.start_serve(ckpt, job_dir, network)    # policy server; network from docker network create --internal
 launch.stop(job)                                    # stop the server
@@ -58,9 +56,10 @@ or a missing checkpoint. On the reference laptop (RTX 5060, 8 GB) batch 2 used 1
 ```
 
 `test_training_unit.py` needs no Docker: progress parsing, retrain plans, and the `gpu_machine` and `modal`
-backends against fakes. On main 12 of its 14 tests pass; the other 2 fail on the missing simulator `launch.py`.
-`test_training.py` runs real jobs on the GPU (40 steps, then serving one request) and today fails at collection
-for the same reason. Its GPU machine part runs only when `REVOLVE_GPU_MACHINE_HOST` is set.
+backends against fakes. `test_training.py` runs real jobs on the GPU (40 steps, then serving one request) on dataset
+v2 outputs that `conftest.py` makes with `components/dataset/launch.py` from a datagen manifest
+(`REVOLVE_TRAINING_MANIFEST`, else dataset's own fixture in `runs/test_cache/dataset/mobile_panda/`). Its GPU machine
+part runs only when `REVOLVE_GPU_MACHINE_HOST` is set.
 
 ## Files
 

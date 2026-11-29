@@ -1,6 +1,5 @@
 """datagen's generic Registry class and the evaluation instance."""
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest

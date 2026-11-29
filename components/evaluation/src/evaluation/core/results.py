@@ -1,10 +1,12 @@
 """`<out>/results.json` (the run's state: spec hash, resolved ckpt, per set the configs, check results and rollouts with
-their tries, plus the metrics derived from them) and `<out>/report.md`.
+their tries, plus the metrics derived from them), `<out>/report.md` and `<out>/summary.json` (what a manager reads: per set the
+pass rates, whether every rollout is in, each rollout's outcome and failure reason, and which checkpoint made them).
 
 A rollout entry is `{seed, passed, tries: [{dir, passed, detail, termination, record}]}`: `passed` = the last try's
 judge verdict, a try's `record` = the rollout plugin's record (the evaluator's verdict: phases, failed_phase, reason), `detail` =
 the judge's, `termination` = why the episode ended (core/termination.py). A set's `rollout_policy` = the limits that applied. The file is
-written atomically after every committed rollout; a different spec hash refuses an existing file."""
+written atomically after every committed rollout; a different spec hash refuses an existing file, and so does a checkpoint
+whose resolved origin differs from the one its rollouts were made with."""
 from __future__ import annotations
 
 import json
@@ -61,6 +63,28 @@ def config_rows(block: Mapping) -> list[dict]:
     return rows
 
 
+def ckpt_id(ckpt: Mapping | None) -> str | None:
+    """A short id of the checkpoint the rollouts were made with: the first 12 hex digits of its weights' sha256 (training's
+    `train.json` holds the same hash), else its folder name; None without a checkpoint."""
+    if not ckpt:
+        return None
+    sha = (ckpt["origin"] or {}).get("model_sha256") if isinstance(ckpt["origin"], Mapping) else None
+    return sha[:12] if sha else Path(ckpt["path"]).name
+
+
+def seed_rows(rollouts: Mapping[str, Mapping]) -> list[dict]:
+    """One row per rollout: seed, key, whether its first try passed, outcome (pass | fail | error: the final verdict), the last
+    try's failed phase (None when it passed) and how it ended."""
+    rows = []
+    for key, r in rollouts.items():
+        last = r["tries"][-1]
+        rows.append({"seed": r["seed"], "rollout": key, "first_try_passed": bool(r["tries"][0]["passed"]), "outcome": "pass" if r["passed"] else "error"
+                     if last["record"].get("error") else "fail", "failed_phase": failure(last),
+                     "reason": last.get("termination") or termination(last["record"]), "tries": len(r["tries"]),
+                     "error": last["record"].get("error"), "bag": last["record"].get("bag")})
+    return rows
+
+
 class Results:
     def __init__(self, path: Path, data: dict):
         self.path, self.data = path, data
@@ -74,6 +98,18 @@ class Results:
             raise ResultsError(f"{path.parent} holds the results of another spec (hash {data['spec_hash']}, this one "
                                f"{spec_hash}): use another `out` or delete it")
         return cls(path, data)
+
+    def keep_ckpt(self, ckpt: Mapping | None):
+        """Record the resolved checkpoint (`{path, origin}`, None without one); refuse one whose origin differs from the one
+        the rollouts here were made with (the spec hash covers the ckpt params, not what is at the path)."""
+        old = self.data.get("ckpt")
+        if old and old["origin"] != ckpt["origin"]:                  # a ckpt -> none changes the spec hash: refused in open
+            was, now = old["origin"], ckpt["origin"]
+            diff = "; ".join(f"{k}: {was.get(k, 'none')} here, {now.get(k, 'none')} now"
+                             for k in sorted(was.keys() | now.keys()) if was.get(k) != now.get(k))
+            raise ResultsError(f"{self.path.parent} holds the rollouts of a checkpoint with another origin ({diff}): "
+                               "use another `out` or delete it")
+        self.data["ckpt"] = ckpt
 
     def set(self, name: str) -> dict:
         return self.data["sets"].setdefault(name, {})
@@ -91,6 +127,24 @@ class Results:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=1))
         os.replace(tmp, self.path)
+
+    def summary(self, policy: str, expected: Mapping[str, int]) -> dict:
+        """The summary.json content for the sets in `expected` ({set: rollouts the run should make}): the checkpoint's id,
+        then per set `rollouts` done of `expected`, `complete` (all in), `first_try_pass_rate` (the headline: the policy
+        alone, retries aside), `pass_rate_with_retries`, their counts and the stack errors, and `seeds` = `seed_rows`; the
+        same pooled in `all`, whose `complete` is true when every set is."""
+        d = self.data
+        rate = lambda m: {"rollouts": m["rollouts"], "first_try_passed": m["first_try_passed"],
+                          "first_try_pass_rate": m["first_try_success"], "passed_with_retries": m["passed_with_retries"],
+                          "pass_rate_with_retries": m["success_with_retries"], "stack_errors": m["errors"]}
+        sets = {}
+        for n, want in expected.items():
+            rolls = d["sets"].get(n, {}).get("rollouts", {})
+            m = metrics(rolls)
+            sets[n] = {**rate(m), "expected": want, "complete": m["rollouts"] >= want, "seeds": seed_rows(rolls)}
+        return {"spec_hash": d["spec_hash"], "policy": policy, "checkpoint": d["ckpt"] and {"id": ckpt_id(d["ckpt"]), **d["ckpt"]},
+                "complete": all(b["complete"] for b in sets.values()), "sets": sets,
+                "all": {**rate(pooled(d["sets"], list(expected))), "expected": sum(expected.values())}}
 
     def report(self, judge: str, names, kinds: Mapping[str, str] | None = None) -> str:
         """The report.md text: ckpt origin, then per set its summary, checks, first-try failure reasons and configs; with

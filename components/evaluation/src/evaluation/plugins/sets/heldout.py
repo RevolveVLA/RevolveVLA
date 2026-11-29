@@ -35,7 +35,7 @@ class HeldoutSet(EvalSet):
 
     def build(self, set_spec, out, workers, abort=None):
         spec, name, md = self.spec, set_spec.name, set_spec.min_distance
-        training = sets.Training.load(spec, sets.repo_root(spec, out))
+        training = sets.Training.load(spec)
         derived = sets.derive(spec, set_spec)
         state = State.open(out / name / "state.json", derived)
         rec, base = state.split(name), out / name

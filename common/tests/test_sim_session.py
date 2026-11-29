@@ -1,5 +1,6 @@
 """sim_session: the revolve sim argv (DATAGEN 4.1), DomainPool, faults (sim exit, clock fault), close, the client
 container argv, relaunch rules. Fake docker + fake popen: no docker, no sim."""
+import os
 import subprocess
 import sys
 
@@ -79,6 +80,20 @@ def test_close_is_idempotent_and_removes_the_container(tmp_path):
     with s:
         s.start()
     assert d.removed == ["dg-0", "dg-0"]
+
+
+def test_start_makes_out_as_the_user_before_the_launch(tmp_path):
+    out, seen = tmp_path / "a" / "scene_7", []      # docker would make a missing mount source as root
+
+    def popen(argv, **k):
+        seen.append(out.is_dir() and out.stat().st_uid == os.getuid())
+        return FakeProc()
+    s = SimSession("scene.yaml", "mobile_panda", "open_fridge_door", out, "dg-0", 120, log=tmp_path / "sim.log",
+                   docker=FakeDocker(), popen=popen)
+    s.start()
+    (out / "episode_0.json").write_text("{}")
+    s.start()                                       # a relaunch keeps what is there
+    assert seen == [True, True] and (out / "episode_0.json").is_file()
 
 
 def test_start_again_closes_the_previous_launch(tmp_path):
@@ -246,4 +261,5 @@ def test_other_errors_pass_through_and_close():
 def test_fault_exit_codes_round_trip():
     for kind in ss.EXIT_CODES:
         assert SimFault.from_exit(SimFault(kind).exit_code).kind == kind
+    assert ss.EXIT_CODES[ss.BAG_FAULT] == 81 and len(set(ss.EXIT_CODES.values())) == len(ss.EXIT_CODES)
     assert SimFault.from_exit(0) is None and SimFault.from_exit(1) is None

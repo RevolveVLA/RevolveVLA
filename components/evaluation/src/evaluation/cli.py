@@ -1,9 +1,13 @@
 """`./revolve evaluate <spec.yaml> [sample|check|rollout|report|all] [--set S] [--dry-run] [--workers N] [--gui|--headless]`.
 
-Resolves only the plugins the requested stages need; `--dry-run` resolves none (it prints the plan from the spec).
-Extra plugin modules are found through $EVAL_PLUGIN_PATH (datagen's, which the sets use, through $DATAGEN_PLUGIN_PATH;
-os.pathsep separated). `--workers` / `--gui` override the spec's `run:` block. Exit code: 0 ok, 1 failed check or error, 2 invalid spec, 128 + n when stopped by signal n
-(results saved: rerun the same command to resume; the run's sim containers are removed). Never imports ROS / docker SDKs: the plugins do, lazily."""
+Creates only the plugins the requested stages need. `--dry-run` creates the same plugins, so it refuses what the run would
+refuse before its first step (an unknown plugin, bad plugin params, a policy the rollout cannot run), then prints the plan
+from the spec: it builds no set, resolves no checkpoint and writes nothing, so a config the policy cannot run is found by
+the run only. Extra plugin modules are found through $EVAL_PLUGIN_PATH (datagen's, which the sets use, through
+$DATAGEN_PLUGIN_PATH; os.pathsep separated). `--workers` / `--gui` override the spec's `run:` block. Exit code: 0 ok, 1
+failed check or error, 2 invalid spec (an unknown plugin or bad plugin params included), 128 + n when stopped by signal n
+(results saved: rerun the same command to resume; the run's containers are removed). Never imports ROS / docker SDKs: the
+plugins do, lazily."""
 from __future__ import annotations
 
 import argparse
@@ -22,17 +26,26 @@ from .core.sims import sim_prefix
 from .core.spec import EvalSpec, load
 
 
+def plugin(kind: str, name: str, *args):
+    """REGISTRY.create; a plugin the spec names that does not exist, or refuses its params, is an invalid spec."""
+    try:
+        return REGISTRY.create(kind, name, *args)
+    except DatagenError as e:                                   # RegistryError, the plugin's EvalError / DatagenError
+        raise SpecError(str(e)) from e
+
+
 def build_plugins(spec: EvalSpec, stages) -> PluginSet:
     p = PluginSet()
     if {"sample", "check", "rollout"} & set(stages):
-        p.sets = {n: REGISTRY.create("set", s.plugin, spec) for n, s in spec.sets.items()}
+        plugin("training", spec.training.plugin, spec, spec.training.params)         # the sets load it: refuse it now
+        p.sets = {n: plugin("set", s.plugin, spec) for n, s in spec.sets.items()}
     if "rollout" in stages:
-        p.policy = REGISTRY.create("policy", spec.policy.plugin, spec, spec.policy.params)
-        p.rollout = REGISTRY.create("rollout", spec.rollout.plugin, spec, spec.rollout.params)
-        p.judge = REGISTRY.create("judge", spec.judge.plugin, spec, spec.judge.params)
-        p.rollout.validate(p.policy)
+        p.policy = plugin("policy", spec.policy.plugin, spec, spec.policy.params)
+        p.rollout = plugin("rollout", spec.rollout.plugin, spec, spec.rollout.params)
+        p.rollout.validate(p.policy)                            # SpecError: the rollout cannot run this policy
+        p.judge = plugin("judge", spec.judge.plugin, spec, spec.judge.params)
         if spec.ckpt:
-            p.ckpt = REGISTRY.create("ckpt", spec.ckpt.source, spec, spec.ckpt.params)
+            p.ckpt = plugin("ckpt", spec.ckpt.source, spec, spec.ckpt.params)
     return p
 
 
@@ -43,12 +56,13 @@ def with_run(spec: EvalSpec, a) -> EvalSpec:
     return dataclasses.replace(spec, run=run)
 
 
-def main(argv=None, root: Path | None = None) -> int:
+def main(argv: list[str] | None, root: Path) -> int:
     ap = argparse.ArgumentParser(prog="revolve evaluate", description=__doc__.split("\n\n")[0])
     ap.add_argument("spec")
     ap.add_argument("stage", nargs="?", default="all", choices=(*STAGES, "all"))
     ap.add_argument("--set", action="append", help="only this eval set (repeatable)")
-    ap.add_argument("--dry-run", action="store_true", help="print the plan; no plugin call, nothing written")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="create the stages' plugins (a bad one is refused), then print the plan; nothing built or written")
     ap.add_argument("--workers", type=int, help="rollouts run at a time (overrides run.workers)")
     gui = ap.add_mutually_exclusive_group()
     gui.add_argument("--gui", action="store_true", help="show the gz GUI on $DISPLAY (run.headless false; one worker)")
@@ -59,12 +73,9 @@ def main(argv=None, root: Path | None = None) -> int:
     if a.workers is not None and a.workers < 1:
         ap.error("--workers must be >= 1")
     stages = STAGES if a.stage == "all" else (a.stage,)
-    root = root or Path.cwd()
     try:
         spec = with_run(load(a.spec, root), a)
-        out = Path(spec.out) if Path(spec.out).is_absolute() else root / spec.out
-        pipeline = Pipeline(spec, PluginSet() if a.dry_run else build_plugins(spec, stages), out, a.dry_run,
-                            abort=lambda: stop_jobs(spec))
+        pipeline = Pipeline(spec, build_plugins(spec, stages), Path(spec.out), a.dry_run, abort=lambda: stop_jobs(spec))
         with interruptible():
             return 0 if pipeline.run(stages, a.set) else 1
     except Interrupted as e:

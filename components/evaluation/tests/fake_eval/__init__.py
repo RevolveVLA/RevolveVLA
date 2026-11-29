@@ -3,11 +3,14 @@
 Registered under the module's own name, so a spec says `source: fake_eval` / `plugin: fake_eval` (put tests/ on
 $EVAL_PLUGIN_PATH). Set: one config per seed of the pool, start dirs under `<out>/<set>/starts/`; its check fails when
 $FAKE_EVAL_FAIL_CHECK is set. Rollout: record `{passed: seed even, dir, ckpt}`, its calls appended to $FAKE_EVAL_LOG.
-Judge: passes the record's `passed`, except for the seeds in its `fail_seeds` param."""
+Judge: passes the record's `passed`, except for the seeds in its `fail_seeds` param. Also a datagen generator `fake_eval` that
+refuses every training spec (what the expert does with a task or robot its generator does not support)."""
 import os
 from pathlib import Path
 
-from datagen.core.interfaces import Config, Result
+from datagen.core.errors import DatagenError
+from datagen.core.interfaces import Config, Generator, Result
+from datagen.core.registry import register
 
 from evaluation.core.interfaces import Built, CkptSource, EvalItem, EvalSet, Judge, Policy, ResolvedCkpt, Rollout, TrainingRun, TrainingSource, Verdict
 from evaluation.core.registry import REGISTRY
@@ -22,10 +25,10 @@ def logged(line):
 @REGISTRY.register("ckpt", "fake_eval")
 class FakeCkpt(CkptSource):
     def __init__(self, spec, params):
-        self.params = params
+        self.spec, self.params = spec, params
 
-    def resolve(self, out):
-        return ResolvedCkpt(str(out / "ckpt"), f"fake {self.params.get('tag', '')}".strip())
+    def resolve(self):
+        return ResolvedCkpt(str(Path(self.spec.out) / "ckpt"), f"fake {self.params.get('tag', '')}".strip())
 
 
 @REGISTRY.register("training", "fake_eval")
@@ -70,6 +73,15 @@ class FakeRollout(Rollout):
         out.mkdir(parents=True, exist_ok=True)
         logged(f"rollout {item.config.split} {seed} {out.name}")
         return {"passed": seed % 2 == 0, "dir": str(out), "ckpt": ckpt.path if ckpt else None}
+
+
+@register("generator", "fake_eval")
+class RefusingGenerator(Generator):
+    def __init__(self, spec, params):
+        raise DatagenError(f"generator fake_eval: no expert for task {spec.task!r}")
+
+    def drive(self, client, instance, task, robot):
+        raise AssertionError("never created")
 
 
 @REGISTRY.register("judge", "fake_eval")

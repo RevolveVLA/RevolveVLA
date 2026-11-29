@@ -4,11 +4,11 @@ import json
 import pytest
 
 from revolve_common.sim_fake import FakeSession
-from revolve_common.sim_session import READY_TIMEOUT, RelaunchPolicy, SimFault, run_with_relaunch
+from revolve_common.sim_session import READY_TIMEOUT, RelaunchPolicy, run_with_relaunch
 
 RESULT_KEYS = {"task", "scene", "robot", "episode", "sim_time_start", "passed", "failed_phase", "reason", "t_fail", "check",
                "condition", "value", "duration_s", "phases", "sanity_last", "rate_hz", "tick_ms", "contacts", "gz_log",
-               "result_file", "bag"}
+               "result_file", "bag", "bag_error"}
 
 
 def sess(tmp_path, **kw):

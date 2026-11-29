@@ -1,4 +1,5 @@
 """plugins/ckpts (local, hf) on tiny fake checkpoint dirs and a fake huggingface_hub module (CPU, no network)."""
+import hashlib
 import json
 import os
 import subprocess
@@ -29,13 +30,8 @@ def root(tmp_path):
 
 
 @pytest.fixture
-def out(root):
-    return root / "run"
-
-
-@pytest.fixture
-def spec():
-    return SimpleNamespace(out="run", train=SimpleNamespace(task=TASK, robot="mobile_panda"))
+def spec(root):
+    return SimpleNamespace(out="run", root=root, train=SimpleNamespace(task=TASK, robot="mobile_panda"))
 
 
 def fake_ckpt(d, keys=CAMS, shape=(3, 480, 480), rename_map=None):
@@ -52,26 +48,27 @@ def fake_ckpt(d, keys=CAMS, shape=(3, 480, 480), rename_map=None):
 
 
 # ------------------------------------------------------------------ local
-def test_local_resolves_a_ckpt_under_runs(spec, root, out):
+def test_local_resolves_a_ckpt_under_runs(spec, root):
     fake_ckpt(root / "runs" / "ckpts" / "c")
-    r = LocalCkpt(spec, {"path": "runs/ckpts/c"}).resolve(out)
+    r = LocalCkpt(spec, {"path": "runs/ckpts/c"}).resolve()
     assert r.path == str(root / "runs" / "ckpts" / "c")
     assert r.origin["source"] == "local" and r.origin["path"] == "runs/ckpts/c" and r.origin["model_bytes"] == 7
+    assert r.origin["model_sha256"] == hashlib.sha256(b"weights").hexdigest()
     assert len(r.origin["config_sha256"]) == 64
 
 
-def test_local_refuses_a_path_outside_runs(spec, root, out):
+def test_local_refuses_a_path_outside_runs(spec, root):
     fake_ckpt(root / "elsewhere")
     with pytest.raises(EvalError, match="not under"):
-        LocalCkpt(spec, {"path": "elsewhere"}).resolve(out)
+        LocalCkpt(spec, {"path": "elsewhere"}).resolve()
     with pytest.raises(EvalError, match="not under"):
-        LocalCkpt(spec, {"path": "runs/../elsewhere"}).resolve(out)
+        LocalCkpt(spec, {"path": "runs/../elsewhere"}).resolve()
 
 
-def test_local_needs_config_json_and_a_path(spec, root, out):
+def test_local_needs_config_json_and_a_path(spec, root):
     (root / "runs" / "ckpts" / "empty").mkdir(parents=True)
     with pytest.raises(EvalError, match="no config.json"):
-        LocalCkpt(spec, {"path": "runs/ckpts/empty"}).resolve(out)
+        LocalCkpt(spec, {"path": "runs/ckpts/empty"}).resolve()
     with pytest.raises(EvalError, match="needs `path`"):
         LocalCkpt(spec, {})
 
@@ -98,8 +95,8 @@ def hub(monkeypatch, root):
     return calls
 
 
-def test_hf_downloads_the_subfolder_into_the_commit_cache(hub, spec, root, out):
-    r = H.HfCkpt(spec, {"repo": "org/name", "subfolder": "checkpoints/030000/pretrained_model"}).resolve(out)
+def test_hf_downloads_the_subfolder_into_the_commit_cache(hub, spec, root):
+    r = H.HfCkpt(spec, {"repo": "org/name", "subfolder": "checkpoints/030000/pretrained_model"}).resolve()
     cache = root / "runs" / "ckpt_cache" / "hf" / "org__name" / SHA
     assert r.path == str(cache / "checkpoints/030000/pretrained_model")
     assert hub[0] == ("info", "org/name", "main", {})
@@ -110,38 +107,38 @@ def test_hf_downloads_the_subfolder_into_the_commit_cache(hub, spec, root, out):
     assert r.origin["path"] == str(Path(r.path).relative_to(root))
 
 
-def test_hf_whole_repo_and_pinned_commit_make_no_info_call(hub, spec, out):
-    r = H.HfCkpt(spec, {"repo": "org/name", "revision": SHA}).resolve(out)
+def test_hf_whole_repo_and_pinned_commit_make_no_info_call(hub, spec):
+    r = H.HfCkpt(spec, {"repo": "org/name", "revision": SHA}).resolve()
     assert [c[0] for c in hub] == ["download"] and hub[0][2]["allow_patterns"] is None
     assert r.origin["subfolder"] is None and r.origin["commit"] == SHA
 
 
-def test_hf_reuses_a_pinned_download_without_network(hub, spec, out):
+def test_hf_reuses_a_pinned_download_without_network(hub, spec):
     plugin = H.HfCkpt(spec, {"repo": "org/name", "revision": SHA, "subfolder": "a"})
-    first = plugin.resolve(out)
+    first = plugin.resolve()
     hub.clear()
-    assert plugin.resolve(out) == first and hub == []
+    assert plugin.resolve() == first and hub == []
 
 
-def test_hf_moving_revision_checks_the_commit_but_does_not_redownload(hub, spec, out):
+def test_hf_moving_revision_checks_the_commit_but_does_not_redownload(hub, spec):
     plugin = H.HfCkpt(spec, {"repo": "org/name"})
-    plugin.resolve(out)
+    plugin.resolve()
     hub.clear()
-    plugin.resolve(out)
+    plugin.resolve()
     assert [c[0] for c in hub] == ["info"]
 
 
-def test_hf_never_passes_or_writes_the_token(hub, spec, root, out):
-    r = H.HfCkpt(spec, {"repo": "org/name"}).resolve(out)
+def test_hf_never_passes_or_writes_the_token(hub, spec, root):
+    r = H.HfCkpt(spec, {"repo": "org/name"}).resolve()
     assert all("token" not in (c[2] if c[0] == "download" else c[3]) for c in hub)
     assert TOKEN not in json.dumps(r.origin)
     assert not [p for p in root.rglob("*") if p.is_file() and TOKEN.encode() in p.read_bytes()]
 
 
-def test_hf_a_repo_without_config_json_fails(hub, spec, out, monkeypatch):
+def test_hf_a_repo_without_config_json_fails(hub, spec, monkeypatch):
     monkeypatch.setattr(sys.modules["huggingface_hub"], "snapshot_download", lambda repo_id, **kw: None)
     with pytest.raises(EvalError, match="no config.json"):
-        H.HfCkpt(spec, {"repo": "org/name", "revision": SHA}).resolve(out)
+        H.HfCkpt(spec, {"repo": "org/name", "revision": SHA}).resolve()
 
 
 @pytest.mark.parametrize("params", [{}, {"repo": "name"}, {"repo": "a/b/c"}, {"repo": "org/name", "revision": "../x"},
@@ -167,7 +164,7 @@ def test_the_cli_builds_the_ckpt_source_of_the_spec(tmp_path, monkeypatch):
     raw = {"train": "train.yaml", "out": "run", "ckpt": {"source": "local", "path": "runs/c"}, "policy": {"plugin": "fake_eval"},
            "rollout": {"plugin": "fake_eval"}, "judge": {"criterion": "fake_eval"},
            "sets": {"heldout": {"plugin": "fake_eval", "count": 1, "pool": {"initial": [100, 109]}}}}
-    wrapped = cli.build_plugins(S.parse(raw, root=tmp_path), ("rollout",)).ckpt
+    wrapped = cli.build_plugins(S.parse(raw, "eval.yaml", tmp_path), ("rollout",)).ckpt
     assert isinstance(wrapped, LocalCkpt)
-    plain = cli.build_plugins(S.parse(raw | {"ckpt": {"source": "fake_eval"}}, root=tmp_path), ("rollout",)).ckpt
+    plain = cli.build_plugins(S.parse(raw | {"ckpt": {"source": "fake_eval"}}, "eval.yaml", tmp_path), ("rollout",)).ckpt
     assert type(plain).__name__ == "FakeCkpt"

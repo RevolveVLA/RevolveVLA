@@ -3,11 +3,13 @@
 `sample` builds every eval set (configs + start dirs, resumable), `check` reports the sets' checks, `rollout` walks each
 set's configs x `rollouts` (core/walk.py: parallel, retries, resume) and judges every try, `report` writes report.md.
 Stages that need a built set build it (idempotent), so each can run alone. Everything is kept in `<out>/results.json`
-(core/results.py), saved after every rollout, so a killed run resumes; a changed spec hash refuses an existing `out`.
+(core/results.py), saved after every rollout, so a killed run resumes; a changed spec hash refuses an existing `out`, and
+so does a checkpoint whose resolved origin differs from the one its rollouts were made with (new contents at the same path).
 Layout: `<out>/<set>/<seed>_r<i>/` (+ `retry_<j>/`). `abort` stops what the sample and rollout stages started (docker jobs)
 when the run is interrupted."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -16,7 +18,6 @@ from .errors import EvalError
 from .interfaces import Built, CkptSource, EvalSet, Judge, Policy, Rollout
 from .results import Results
 from .runner import check_chunk_size
-from .sets import repo_root
 from .spec import EvalSpec
 from .task import load_task
 from .termination import rollout_policy
@@ -90,7 +91,7 @@ class Pipeline:
         workers = self.workers if s.run.workers or self.gui else "by free GPU memory"
         say(f"workers: {workers}, {'headless' if s.run.headless else 'gui'}")
         say("rollout limits: " + ", ".join(f"{k} {v}" for k, v in rollout_policy(
-            load_task(s.train.task, repo_root(s, self.out)), s.rollout.params).items()))
+            load_task(s.train.task, s.root), s.rollout.params).items()))
 
     # ---------------------------------------------------------------- stages
     def _build(self, name: str) -> Built:
@@ -117,7 +118,9 @@ class Pipeline:
         p, s = self.plugins, self.spec
         if p.policy.needs_ckpt and s.ckpt is None:
             raise PipelineError(f"policy {s.policy.plugin!r} needs a `ckpt:`")
-        ckpt = p.ckpt.resolve(self.out) if p.ckpt and p.policy.needs_ckpt else None
+        ckpt = p.ckpt.resolve() if p.ckpt and p.policy.needs_ckpt else None
+        self.results.keep_ckpt(ckpt and {"path": ckpt.path, "origin": ckpt.origin})
+        built = {n: self._build(n) for n in names}
         if s.runner.warning:
             self.log(f"warning: {s.runner.warning}")
         chunk_size = check_chunk_size(s.runner, ckpt)
@@ -125,17 +128,29 @@ class Pipeline:
         self.results.data["runner"] = {"n_action_steps": r.n_action_steps, "actions_per_chunk": r.actions_per_chunk,
                                        "chunk_size_threshold": r.chunk_size_threshold, "aggregate": r.aggregate,
                                        "ckpt_chunk_size": chunk_size, "text": r.describe()}
-        self.results.data["ckpt"] = ckpt and {"path": ckpt.path, "origin": ckpt.origin}
-        task = load_task(s.train.task, repo_root(s, self.out))
+        task = load_task(s.train.task, s.root)
         policy = rollout_policy(task, s.rollout.params)
         walk = Walk(p.rollout, p.policy, p.judge, RetryPolicy(s.retries), s.runner, ckpt, task, self.out,
                     self.rollout_workers(), self.gui, self.log, self.abort)
-        for n in names:
-            built = self._build(n)
-            self.results.set(n)["rollout_policy"] = policy
-            self.results.set(n)["configs"] = [dict(c.config.to_dict(), scene=str(c.scene)) for c in built.items]
-            walk.run(n, built, s.rollouts, self.results.rollouts(n), lambda k, e, n=n: self.results.commit(n, k, e))
+        try:
+            for item in (it for b in built.values() for it in b.items):     # refuse a config the policy cannot run up front
+                p.policy.client_args(item)                                   # (a served policy starts its service here)
+            for n in names:
+                self.results.set(n)["rollout_policy"] = policy
+                self.results.set(n)["configs"] = [dict(c.config.to_dict(), scene=str(c.scene)) for c in built[n].items]
+                walk.run(n, built[n], s.rollouts, self.results.rollouts(n), lambda k, e, n=n: self.results.commit(n, k, e))
+        finally:
+            p.policy.close()
+            self._summary()
 
     def _report(self, names):
         kinds = {n: "seen" if t.kind == "train" else "new" for n, t in self.spec.sets.items()}
         (self.out / "report.md").write_text(self.results.report(self.spec.judge.plugin, names, kinds))
+        self._summary()
+
+    def _summary(self):
+        """`<out>/summary.json`, the file a manager reads next to results.json (written after the rollout and report stages). It
+        covers every set of the spec, whichever `--set` this run was given: one that has no rollout yet is there with 0 of its
+        expected rollouts."""
+        expected = {n: t.count * self.spec.rollouts for n, t in self.spec.sets.items()}
+        (self.out / "summary.json").write_text(json.dumps(self.results.summary(self.spec.policy.plugin, expected), indent=1))

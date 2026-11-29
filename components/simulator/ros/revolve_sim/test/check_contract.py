@@ -11,7 +11,9 @@ JointTrajectory messages to the arm and the hand and zero twists streamed at 30 
 Then the files in DIR: per episode the result JSON and its bag (episode_<n>_bag/): every topic of
 config/record.yaml (filled in for this scene and robot) present with messages (contact topics: only while in
 contact, commands only once commanded), the cameras JPEG at ~30 Hz, /tf_static and /robot_description, the controllers' controller_state; and the
-30 Hz action series (each JTC's controller_state reference, the base cmd_vel) extracted from the bag.
+30 Hz action series (each JTC's controller_state reference, the base cmd_vel) extracted from the bag. Per episode the
+result file is read too (the final word on the bag), and every non-null `bag` of the topic and the file result is
+opened with rosbag2 (`bags_open`: the error text, or null when it opened; never a crash).
 
   python3 check_contract.py --scene S --robot R --task T --out DIR
 """
@@ -76,6 +78,16 @@ def read_bag(path, decode):
         if topic in msgs:
             msgs[topic].append(deserialize_message(data, get_message(types[topic])))
     return types, times, msgs
+
+
+def open_error(path):
+    """None if rosbag2 opens the bag at path, else the error text (never raises)."""
+    try:
+        rosbag2_py.SequentialReader().open(rosbag2_py.StorageOptions(uri=str(path), storage_id='mcap'),
+                                           rosbag2_py.ConverterOptions('', ''))
+        return None
+    except Exception as e:  # noqa: BLE001  (any failure to open is the finding)
+        return f'{type(e).__name__}: {e}'
 
 
 def stamp(m):
@@ -174,6 +186,7 @@ def main():
     with n.lock:
         n.result = None
     out['start'] = [n.start()]
+    assert out['start'][0][0], f"start refused: {out['start'][0][1]}"     # e.g. a sim fault: say so, not a parse error
     k0 = int(out['start'][0][1].split()[-1])        # the reply's message: "episode <n>"
     marks['back'] = (n.now(), None)
     n.segment((-1.0, 0.0, 0.0), BACK_M, BACK_MPS)
@@ -200,6 +213,7 @@ def main():
     with n.lock:
         n.result = None
     out['start'].append(n.start())
+    assert out['start'][1][0], f"start refused: {out['start'][1][1]}"
     k1 = int(out['start'][1][1].split()[-1])
     send_stream(robot.poses[scene.robot_start.arm] if isinstance(scene.robot_start.arm, str)
                 else scene.robot_start.arm, 1.0, case['open'])
@@ -214,7 +228,16 @@ def main():
     cmd_topic = next(t for t in expected if t.endswith('/cmd_vel'))
     out['files'] = sorted(p.name for p in out_dir.iterdir())
     for ep in out['episodes']:
+        # the result file (it exists by then: the final word on the bag) and every bag a result names: opened
         res = ep['result']
+        try:
+            ep['file_result'], ep['file_error'] = json.loads(Path(res['result_file']).read_text()), None
+        except (OSError, ValueError) as e:
+            ep['file_result'], ep['file_error'] = None, f'{type(e).__name__}: {e}'
+        named = [('topic', res.get('bag'))] + [('file', (ep['file_result'] or {}).get('bag'))]
+        ep['bags_open'] = [{'source': src, 'bag': b, 'error': open_error(b)} for src, b in named if b]
+        if not res.get('bag') or any(o['error'] for o in ep['bags_open'] if o['source'] == 'topic'):
+            continue        # no readable bag: the rest of the checks would crash; test_contract.py reports it
         bag = Path(res['bag'])
         ep['in_out_dir'] = bag.parent == out_dir and Path(res['result_file']).parent == out_dir
         ep['bag_bytes'] = sum(p.stat().st_size for p in bag.iterdir())

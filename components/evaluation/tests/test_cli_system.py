@@ -1,8 +1,10 @@
 """System test: `./revolve evaluate` as a subprocess on the host venv (CPU, no docker, no GPU, no network).
 
-The plugins are the real ones where they run on CPU: the `heldout` / `train` sets (fake randomiser: no instance files; the real scene_instance in the last test), the `local` / `hf`
-checkpoint sources, the `smolvla` policy, the `fake` rollout (as `fake_eval_log`: + a call log) and the judge c0. `hf` runs against a stub huggingface_hub (fake_hf/): no download. Each test gets a root dir (`specs/` copied in, the
-training spec, a checkpoint under runs/); paths in the specs are absolute, so the repo's runs/ is never written."""
+The plugins are the real ones where they run on CPU: the `heldout` / `train` sets (fake randomiser: no instance files;
+the real scene_instance in the last test), the `local` / `hf` checkpoint sources, a fake policy that needs a checkpoint
+(`smolvla` starts a docker service: its tests are test_served_unit.py's), the `fake` rollout (as `fake_eval_log`: + a call log) and the judge c0. `hf` runs against a stub huggingface_hub (fake_hf/): no
+download. Each test gets a repo-like root dir (a copy of `revolve`, so it is the CLI's root, beside links to the repo's
+code and .venv; `specs/` copied in, the training spec, a checkpoint under runs/), so the repo's runs/ is never written."""
 import json
 import os
 import shutil
@@ -31,7 +33,7 @@ TRAIN = {
 HELDOUT = {"count": 3, "pool": {"initial": [100, 109], "replacement": [110, 119]}, "sampler": {"strategy": "sobol"},
            "min_distance": {"value": 0.1}}
 SPEC = {
-    "ckpt": {"source": "local", "path": "runs/ckpts/c"}, "policy": {"plugin": "smolvla"},
+    "ckpt": {"source": "local", "path": "runs/ckpts/c"}, "policy": {"plugin": "fake_eval", "needs_ckpt": True},
     "rollout": {"plugin": "fake_eval_log", "fail_seeds": [101]},
     "judge": {"criterion": "c0"}, "rollouts": 1, "retries": 1,
     "sets": {"heldout": HELDOUT, "train": {"from": "train", "count": 2}},
@@ -42,7 +44,11 @@ EXPECTED = {100: 1, 101: 1, 102: 1, 0: 1, 1: 1}
 
 @pytest.fixture
 def root(tmp_path):
-    """A repo-like root: specs/ (task + robot contract), the training spec + manifest, a checkpoint."""
+    """A repo-like root: its own `revolve` (the CLI's root is the dir of the script) with the code and .venv linked,
+    specs/ (task + robot contract), the training spec + manifest, a checkpoint."""
+    shutil.copy(REVOLVE, tmp_path / "revolve")
+    for d in ("common", "components", ".venv"):
+        (tmp_path / d).symlink_to(REPO / d)
     shutil.copytree(REPO / "specs", tmp_path / "specs")
     (tmp_path / "train.yaml").write_text(yaml.safe_dump(TRAIN | {"out": str(tmp_path / "train_run")}))
     ck = tmp_path / "runs" / "ckpts" / "c"
@@ -59,9 +65,10 @@ def spec_of(root, **edits) -> dict:
     return {"train": str(root / "train.yaml"), "out": str(root / "runs" / "eval" / "sys")} | SPEC | edits
 
 
-def training_manifest(root, entries=((0, -0.3), (1, 0.0), (2, 0.3)), touched=()):
-    """<train out>/state.json: the used training configs (seed, x) with their scene instances; `touched` = extra seeds."""
-    train = S.parse(spec_of(root), "eval.yaml", root).train
+def training_manifest(root, entries=((0, -0.3), (1, 0.0), (2, 0.3)), touched=(), spec=None):
+    """<train out>/state.json: the used training configs (seed, x) with their scene instances; `touched` = extra seeds;
+    `spec`: the eval spec whose training spec made the run (default spec_of)."""
+    train = S.parse(spec or spec_of(root), "eval.yaml", root).train
     m = Manifest.open(root / "train_run" / "state.json", train)
     rec = m.split("train")
     for seed, x in entries:
@@ -76,13 +83,14 @@ def training_manifest(root, entries=((0, -0.3), (1, 0.0), (2, 0.3)), touched=())
     m.save()
 
 
-def evaluate(root, *args, spec=None, env=None, name="spec.yaml"):
+def evaluate(root, *args, spec=None, env=None, name="spec.yaml", cwd=None):
     p = root / name
     p.write_text(yaml.safe_dump(spec or spec_of(root), sort_keys=False))
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | {
         "EVAL_PLUGIN_PATH": str(TESTS), "DATAGEN_PLUGIN_PATH": str(REPO / "components" / "datagen" / "tests"),
         "FAKE_EVAL_LOG": str(root / "calls.log")} | (env or {})
-    r = subprocess.run([sys.executable, str(REVOLVE), "evaluate", str(p), *args], capture_output=True, text=True, cwd=root, env=env)
+    r = subprocess.run([sys.executable, str(root / "revolve"), "evaluate", str(p), *args], capture_output=True, text=True,
+                       cwd=cwd or root, env=env)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -176,6 +184,45 @@ def test_dry_run_prints_the_plan_and_touches_nothing(root):
     assert not (root / "runs" / "eval").exists() and not (root / "runs" / "ckpt_cache").exists() and calls(root) == []
 
 
+# ------------------------------------------------------------------ relative paths follow the CLI's root, from any directory
+def relative_spec(root, **edits) -> dict:
+    """spec_of with a repo spec's relative paths: `train:` and the training spec's `out` relative to the root (as the
+    checkpoint path already is); `out` stays absolute."""
+    (root / "train.yaml").write_text(yaml.safe_dump(TRAIN | {"out": "train_run"}))
+    return spec_of(root, train="train.yaml", **edits)
+
+
+@pytest.fixture
+def elsewhere(tmp_path):
+    d = tmp_path / "elsewhere"
+    d.mkdir()
+    return d
+
+
+def test_relative_paths_follow_the_root_from_another_directory(root, elsewhere):
+    spec = relative_spec(root)
+    training_manifest(root, spec=spec)
+    rc, out, err = evaluate(root, "check", "--set", "heldout", spec=spec, cwd=elsewhere)
+    assert rc == 0 and "check heldout seeds_disjoint: PASS" in out and "training_configs" not in out, err  # the state is found
+    rc, out, err = evaluate(root, "sample", "--set", "train", spec=spec, cwd=elsewhere)
+    assert rc == 0 and "sample train: 2 configs" in out, err
+    rc, out, _ = evaluate(root, "all", "--dry-run", spec=spec, cwd=elsewhere)                  # the task is found
+    assert rc == 0 and "rollout limits: budget_s 45.0, phase_timeouts_s {'approach': 20.0, 'grasp': 5.0, 'open': 15.0}" in out
+    rc, _, err = evaluate(root, "rollout", "--set", "train", spec=spec, cwd=elsewhere)
+    assert rc == 0, err
+    assert results(root)["ckpt"]["path"] == str(root / "runs" / "ckpts" / "c") and not any(elsewhere.iterdir())
+
+
+def test_a_run_from_another_directory_gives_the_results_of_a_run_from_the_root(root, elsewhere):
+    training_manifest(root, spec=relative_spec(root))
+    got = {}
+    for name, cwd in (("from_elsewhere", elsewhere), ("from_root", root)):
+        rc, out, err = evaluate(root, "all", spec=relative_spec(root, out=str(root / "runs" / "eval" / name)), cwd=cwd)
+        assert rc == 0, err
+        got[name] = verdicts(results(root, name)), [line for line in out.splitlines() if line.startswith(("sample ", "check "))]
+    assert got["from_elsewhere"] == got["from_root"] and got["from_root"][0] == EXPECTED
+
+
 # ------------------------------------------------------------------ the results do not depend on the worker count
 def test_workers_1_and_3_give_identical_results(root, tmp_path_factory):
     training_manifest(root)
@@ -210,7 +257,7 @@ def test_sigint_exits_130_and_the_rerun_completes_the_rest(root):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | {
         "EVAL_PLUGIN_PATH": str(TESTS), "DATAGEN_PLUGIN_PATH": str(REPO / "components" / "datagen" / "tests"),
         "FAKE_EVAL_LOG": str(root / "calls.log")}
-    p = subprocess.Popen([sys.executable, str(REVOLVE), "evaluate", str(root / "spec.yaml"), "rollout"], stdout=subprocess.PIPE,
+    p = subprocess.Popen([sys.executable, str(root / "revolve"), "evaluate", str(root / "spec.yaml"), "rollout"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, cwd=root, env=env)
     for _ in range(300):
         if len(calls(root)) >= 3:
@@ -253,6 +300,34 @@ def test_a_bad_spec_exits_2_naming_the_key(root):
     assert rc == 2 and "sets.h.pool" in err
 
 
+INVALID = {     # a plugin the spec names that does not exist, or bad plugin params -> what the one stderr line names
+    "rollout": ({"rollout": {"plugin": "nope_rollout"}}, "nope_rollout"),
+    "policy": ({"policy": {"plugin": "nope_policy"}}, "nope_policy"),
+    "judge": ({"judge": {"criterion": "nope_judge"}}, "nope_judge"),
+    "ckpt": ({"ckpt": {"source": "nope_source"}}, "nope_source"),
+    "training": ({"training": {"plugin": "nope_training"}}, "nope_training"),
+    "sim params": ({"policy": {"plugin": "oracle"}, "rollout": {"plugin": "sim", "bogus": 1}}, "bogus"),
+    "oracle params": ({"policy": {"plugin": "oracle", "bogus": 1}}, "bogus"),
+    "local ckpt params": ({"ckpt": {"source": "local"}}, "path"),
+}
+
+
+@pytest.mark.parametrize("case", INVALID)
+def test_an_unknown_plugin_or_bad_plugin_params_exits_2_in_one_line(root, case):
+    training_manifest(root)
+    edits, named = INVALID[case]
+    rc, _, err = evaluate(root, "all", spec=spec_of(root, **edits))
+    assert rc == 2 and err.startswith("evaluate: ") and err.count("\n") == 1 and named in err, err
+    assert calls(root) == [] and not (root / "runs" / "eval" / "sys" / "results.json").exists()
+
+
+def test_the_expert_refuses_a_training_spec_its_generator_does_not_support_as_a_spec_error(root):
+    (root / "train.yaml").write_text(yaml.safe_dump(TRAIN | {"out": str(root / "train_run"), "generator": {"plugin": "fake_eval"}}))
+    rc, _, err = evaluate(root, "rollout", spec=spec_of(root, policy={"plugin": "expert"}, sets={"heldout": HELDOUT}))
+    assert rc == 2 and err.startswith("evaluate: generator fake_eval: no expert for task") and "Traceback" not in err
+    assert calls(root) == []
+
+
 def test_a_changed_spec_refuses_the_existing_out_and_run_does_not_matter(root):
     training_manifest(root)
     assert evaluate(root, "all")[0] == 0
@@ -261,21 +336,73 @@ def test_a_changed_spec_refuses_the_existing_out_and_run_does_not_matter(root):
     assert evaluate(root, "all", spec=spec_of(root, run={"workers": 2}))[0] == 0
 
 
-def test_a_served_checkpoint_is_blocked_on_the_sim_rollout(root):
+def test_a_checkpoint_with_new_contents_at_the_same_path_refuses_the_out(root):
     training_manifest(root)
-    rc, _, err = evaluate(root, "rollout", spec=spec_of(root, rollout={"plugin": "sim"}))      # policy smolvla
-    assert rc == 2 and "policy 'smolvla' is not available on the new simulator" in err and "Traceback" not in err
-    assert not (root / "runs" / "eval" / "sys" / "results.json").exists()
-    rc, out, _ = evaluate(root, "all", "--dry-run", spec=spec_of(root, rollout={"plugin": "sim"}))
-    assert rc == 0 and "rollout sim" in out                                                       # sample / check / dry-run still work
+    assert evaluate(root, "rollout")[0] == 0
+    origin, n, ck = results(root)["ckpt"]["origin"], len(calls(root)), root / "runs" / "ckpts" / "c"
+    config = json.loads((ck / "config.json").read_text())
+    for name, new in (("model.safetensors", b"\1" * 16),                       # retrained: same config.json, same size
+                      ("config.json", json.dumps(config | {"chunk_size": 64}).encode())):
+        old = (ck / name).read_bytes()
+        (ck / name).write_bytes(new)
+        rc, _, err = evaluate(root, "rollout")
+        assert rc == 1 and "another origin" in err and "Traceback" not in err, (name, err)
+        assert len(calls(root)) == n and results(root)["ckpt"]["origin"] == origin   # nothing ran, run 1's ckpt kept
+        (ck / name).write_bytes(old)
+    assert evaluate(root, "rollout")[0] == 0 and len(calls(root)) == n            # the same checkpoint resumes
 
 
-def test_a_missing_ckpt_or_plugin_is_one_line_exit_1(root):
+def test_a_checkpoint_changed_before_any_rollout_is_not_refused(root):
+    training_manifest(root)
+    assert evaluate(root, "sample")[0] == 0
+    (root / "runs" / "ckpts" / "c" / "model.safetensors").write_bytes(b"\1" * 16)
+    assert evaluate(root, "rollout")[0] == 0 and calls(root)
+
+
+@pytest.mark.parametrize("stage", ["all", "rollout"])
+def test_the_dry_run_takes_a_served_checkpoint_and_the_oracle_on_the_sim_without_starting_anything(root, stage):
+    training_manifest(root)
+    served = spec_of(root, policy={"plugin": "smolvla"}, rollout={"plugin": "sim"})
+    rc, out, err = evaluate(root, stage, "--dry-run", spec=served)
+    assert rc == 0 and "policy smolvla, rollout sim" in out and "Traceback" not in err, err
+    oracle = {k: v for k, v in spec_of(root, policy={"plugin": "oracle"}, rollout={"plugin": "sim"}).items() if k != "ckpt"}
+    rc, out, err = evaluate(root, stage, "--dry-run", "--set", "train", spec=oracle)
+    assert rc == 0 and "policy oracle, rollout sim" in out and "Traceback" not in err, err
+    assert not (root / "runs" / "eval" / "sys").exists()
+
+
+def oracle_spec(root):
+    """The oracle over a recorded training run (manifest.json: a passed episode with a bag per seed), sets train then
+    heldout: the train configs replay their bags, the held-out ones have none."""
+    training_manifest(root)
+    (root / "train_run" / "manifest.json").write_text(json.dumps({"episodes": [
+        {"seed": s, "passed": True, "bag": f"train/scene_{s}/bag"} for s in (0, 1, 2)]}))
+    spec = spec_of(root, policy={"plugin": "oracle"}, sets={"train": SPEC["sets"]["train"], "heldout": HELDOUT})
+    return {k: v for k, v in spec.items() if k != "ckpt"}
+
+
+@pytest.mark.parametrize("stage", ["rollout", "all"])
+def test_the_oracle_refuses_a_set_it_cannot_replay_before_the_first_rollout(root, stage):
+    rc, _, err = evaluate(root, stage, spec=oracle_spec(root))
+    assert rc == 1 and err.startswith("evaluate: policy oracle: no passed datagen episode") and "Traceback" not in err
+    assert calls(root) == []                                                      # not one train rollout ran before it
+    done = root / "runs" / "eval" / "sys" / "results.json"
+    assert not done.exists() or not any(s.get("rollouts") for s in results(root)["sets"].values())
+
+
+def test_the_oracle_rolls_out_the_set_it_can_replay(root):
+    rc, _, err = evaluate(root, "rollout", "--set", "train", spec=oracle_spec(root))
+    assert rc == 0, err
+    assert len(calls(root)) == 2 and {int(c.split()[1]) for c in calls(root)} <= {0, 1, 2}
+    assert not (root / "runs" / "eval" / "sys" / "heldout").exists()
+
+
+def test_a_missing_ckpt_is_exit_1_and_an_unknown_plugin_exit_2(root):
     training_manifest(root)
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, ckpt={"source": "local", "path": "runs/ckpts/nope"}))
     assert rc == 1 and "ckpt runs/ckpts/nope: no config.json" in err and "Traceback" not in err
     rc, _, err = evaluate(root, "rollout", spec=spec_of(root, rollout={"plugin": "no_such_rollout"}))
-    assert rc == 1 and "no rollout plugin 'no_such_rollout'" in err
+    assert rc == 2 and "no rollout plugin 'no_such_rollout'" in err and "Traceback" not in err
 
 
 # ------------------------------------------------------------------ the Hugging Face checkpoint, without a download
@@ -300,11 +427,16 @@ def test_hf_checkpoint_with_a_stubbed_download(root):
 
 
 # ------------------------------------------------------------------ the repo's specs: valid, a dry run needs no run or checkpoint
-@pytest.mark.parametrize("name", ["fridge_panda_v2", "drawer_so101xl_v2", "smoke_v2"])
-def test_the_repo_specs_dry_run(name):
-    rc = subprocess.run([sys.executable, str(REVOLVE), "evaluate", f"specs/eval/{name}.yaml", "all", "--dry-run"],
-                        capture_output=True, text=True, cwd=REPO)
-    assert rc.returncode == 0, rc.stderr
+@pytest.mark.parametrize("name, stage, rc, says", [
+    ("fridge_panda_v2", "all", 0, ""),
+    ("fridge_panda_v2", "sample", 0, ""),
+    ("drawer_so101xl_v2", "all", 0, ""),
+    ("smoke_v2", "all", 0, ""),
+])
+def test_the_repo_specs_dry_run(name, stage, rc, says):
+    r = subprocess.run([sys.executable, str(REVOLVE), "evaluate", f"specs/eval/{name}.yaml", stage, "--dry-run"],
+                       capture_output=True, text=True, cwd=REPO)
+    assert r.returncode == rc and says in r.stderr, r.stderr
 
 
 @pytest.mark.skipif(not (REPO / "assets/generated_partnet/fridge/model.sdf").is_file(), reason="needs the kitchen assets")

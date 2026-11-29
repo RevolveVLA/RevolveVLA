@@ -1,9 +1,12 @@
 """Training component entrypoints, run under revolve_common.wrapper in revolve-training (launch.py):
 
   entry.py train --backend local|gpu_machine|modal --dataset D --out O --mode M --base B [--prev P]
-                 --steps N --batch-size B [--save-every N] [--seed S] [--log-freq F] [--settings JSON] [--job NAME]
+                 --steps N --batch-size B [--save-every N] [--val-dataset V] [--seed S] [--log-freq F]
+                 [--settings JSON] [--job NAME]
       train.plan() (retrain mode -> init weights + episodes), the backend runs lerobot-train (its output is on
       our stdout, parsed by progress:parse), train.finalize() moves the final checkpoint to O (+ train.json).
+      --val-dataset: after that, every saved checkpoint is measured on V (a LeRobot dataset the run did not train
+      on): train.json gets val_losses. A failure there is recorded, never the job's exit code.
   entry.py serve --ckpt C [--host H] [--port 8080] [--device cuda] [--fps 30]
       Rosetta's policy server (lerobot_rosetta.policy_server over LeRobot 0.6.1's async gRPC server, via
       policy_server.py: a repeated first observation is not queued twice), unchanged protocol. It unpickles what clients send (by design): launch.py only ever puts it on an
@@ -13,6 +16,7 @@ Exit codes: lerobot-train's; 3 a Hugging Face token was found; 2 bad arguments /
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -20,6 +24,7 @@ import time
 
 import progress
 import train as T
+import validation as V
 
 BACKENDS = ("local", "gpu_machine", "modal")
 
@@ -64,6 +69,9 @@ def cmd_train(a) -> int:
         return res["rc"]
     info = T.finalize(p, seen, dict(backend=a.backend, wall_s=round(time.time() - t0, 1),
                                     **({"remote": res["remote"]} if res.get("remote") else {})), res.get("ckpt"))
+    if a.val_dataset:
+        T.record_validation(a.out, a.val_dataset,
+                            functools.partial(V.validation_loss, batch_size=a.batch_size, num_workers=a.num_workers))
     T.progress(phase="done", ckpt=a.out, model_sha256=info["model_sha256"], final_loss=seen.get("loss"))
     return 0
 
@@ -92,6 +100,8 @@ def main(argv=None) -> int:
     t.add_argument("--batch-size", type=int, required=True)
     t.add_argument("--save-every", type=int, default=None,
                    help="also save every N steps; each earlier checkpoint is copied to <out>_<step>/ during training")
+    t.add_argument("--val-dataset", default=None,
+                   help="a dataset held out from training: each saved checkpoint's loss on it goes to train.json")
     t.add_argument("--seed", type=int, default=1000)
     t.add_argument("--log-freq", type=int, default=10)
     t.add_argument("--num-workers", type=int, default=4)

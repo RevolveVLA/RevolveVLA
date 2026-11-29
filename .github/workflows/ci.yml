@@ -28,9 +28,7 @@ jobs:
   #   manager and tests/integration: they fail on main today and need the images.
   #   recovery: out of scope for this wave.
   #   every `gpu` test, dataset's real conversions (the image), the simulator tests that start a container.
-  #   training: test_training.py (Docker and GPU; it also fails at import until launch.py loads the simulator
-  #     launcher from its new place), and two unit tests that hit the same import (test_container_docker_cannot_start_is_removed,
-  #     test_gpu_machine_host_from_env). Drop the two --deselect lines once launch.py imports.
+  #   training: test_training.py (Docker and GPU).
   # -rs prints the reason of every skipped test (for example the ones that need assets/).
   host-tests:
     runs-on: ubuntu-latest
@@ -51,8 +49,6 @@ jobs:
             run: >-
               ./revolve test training --
               --ignore=components/training/tests/test_training.py
-              --deselect=components/training/tests/test_training_unit.py::test_container_docker_cannot_start_is_removed
-              --deselect=components/training/tests/test_training_unit.py::test_gpu_machine_host_from_env
               -rs
           - name: simulator
             # Host-only modules (the evaluator logic, episode numbering, the CLI); the rest start a container.

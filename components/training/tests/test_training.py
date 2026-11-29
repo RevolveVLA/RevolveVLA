@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from conftest import GPU_MACHINE, RUN, episodes, load
+from revolve_common import containers
 
 import launch as L
 
@@ -116,7 +117,7 @@ def runs(datasets, numbers):
 def serve(ckpt, dataset):
     net = f"revolve_training_test_{os.getpid()}"
     cli = docker.from_env()
-    cli.networks.create(net, internal=True, labels={L.LABEL: "training"})
+    cli.networks.create(net, internal=True, labels={containers.COMPONENT: "training"})
     t = time.time()
     job = L.start_serve(ckpt, RUN / "serve" / "job", net, name=f"{net}_server")
     out = {}

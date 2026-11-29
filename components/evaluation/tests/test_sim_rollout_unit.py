@@ -337,3 +337,11 @@ def test_the_client_container_command(item, tmp_path):
     r.run_client(Session(), tmp_path / "r0", [], False, tmp_path / "c.log")
     assert seen["fault"] is None and "--reset" not in seen["command"]            # a stopped run does not relaunch sims
     assert S.in_container("/elsewhere/x") == "/elsewhere/x" and S.in_container("--bag") == "--bag"
+
+
+def test_a_stale_simulator_install_stops_the_run_at_the_rollout(monkeypatch):
+    # one EvalError with the guard's message when the rollout is made, not a failed episode each
+    from revolve_common import sim_guard
+    monkeypatch.setattr(sim_guard, "problem", lambda repo: "the installed revolve_sim does not match the source")
+    with pytest.raises(EvalError, match="does not match the source"):
+        S.SimRollout(spec, {})

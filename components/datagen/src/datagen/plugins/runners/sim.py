@@ -13,9 +13,10 @@ import subprocess
 from pathlib import Path
 
 from datagen.core.episodes import SceneError
+from datagen.core.errors import DatagenError
 from datagen.core.registry import register
 from datagen.scene import base
-from revolve_common.sim_session import REPO, SimSession, stop_sims
+from revolve_common.sim_session import REPO, SimSession, StaleSimulator, check_install, stop_sims
 
 from .session_runner import RunnerStopped, SessionRunner
 
@@ -36,6 +37,10 @@ class _Session(SimSession):
 @register("runner", "sim")
 class SimRunner(SessionRunner):
     def __init__(self, spec, params):
+        try:
+            check_install()         # once, before any scene: a stale install stops the run, it does not fail every scene
+        except StaleSimulator as e:
+            raise DatagenError(str(e)) from e
         super().__init__(spec, params)
         self.attempt_s = float(params.get("wall_s_per_attempt", 600))
 

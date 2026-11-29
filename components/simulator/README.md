@@ -48,8 +48,14 @@ The sim runs in the foreground. Its first line on stderr is `ROS_DOMAIN_ID=<D>`:
 ROS 2 from the host. Exit codes: 1 for a refused input, a missing build, a broken GPU or a launch error; 2 for a
 usage error; 125 when the container name is taken; 137 after `docker rm -f`.
 
-The sim runs the installed copy of `ros/revolve_sim`. After you edit it, run `./revolve build simulator` again, or
-the sim keeps running the old code without a warning.
+The sim runs the installed copy of `ros/revolve_sim`. `./revolve build simulator` records a hash of what colcon installs
+from that package (the python package, `config/`, `launch/`, `resource/`, `setup.py`, `package.xml`, `setup.cfg`; never
+tests or caches) next to the install (`revolve_sim.source.sha256`). `./revolve sim` and the sim runners of datagen and
+evaluation refuse to start when the hash differs from the source, or is missing, and tell you to rebuild. Datagen and
+evaluation stop at the start of the run with that message, not scene by scene.
+
+Two ways around it: `REVOLVE_ALLOW_STALE_SIM=1` runs the old install on purpose; `./revolve build simulator --stamp`
+records the current source as what the install was built from, for an install you built by hand.
 
 ## Test
 

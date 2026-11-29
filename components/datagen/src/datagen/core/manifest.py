@@ -4,7 +4,8 @@ scene instances (so over all workers). It is derived, never read back: the scene
 
 manifest = {task, robot, created, episodes: [{seed, scene, robot, task, episode, result, bag, passed, datagen: {expert,
 attempt, wall_s}}], counts: {scenes, attempted, passed}}. Paths are relative to the manifest's directory; `passed` is
-copied from the result file, nothing else decides acceptance."""
+copied from the result file, and false when its bag was not closed (no metadata.yaml): nothing else decides
+acceptance."""
 from __future__ import annotations
 
 import json
@@ -26,7 +27,8 @@ def entries(out: Path, scene_dir: Path, task: str, robot: str) -> list[dict]:
         if result.is_file():
             found.append({"seed": log["seed"], "scene": rel(scene_dir / "scene.yaml"), "robot": robot, "task": task,
                           "episode": t["episode"], "result": rel(result), "bag": rel(bag) if bag.is_dir() else None,
-                          "passed": bool(json.loads(result.read_text())["passed"]),
+                          "passed": bool(json.loads(result.read_text())["passed"]) and episodes.bag_closed(scene_dir,
+                                                                                                          t["episode"]),
                           "datagen": {"expert": t["expert"], "attempt": t["attempt"], "wall_s": t["wall_s"]}})
     return found
 

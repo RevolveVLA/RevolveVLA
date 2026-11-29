@@ -70,8 +70,10 @@ def check_manifest(out: Path, instances: bool = True) -> list[str]:
                 bad.append(f"{tag}: {k} {e[k]} does not exist")
         if e["bag"] is not None and not (out / e["bag"] / "metadata.yaml").is_file():
             bad.append(f"{tag}: bag {e['bag']} is not a bag directory")
-        if (out / e["result"]).is_file() and json.loads((out / e["result"]).read_text()).get("passed") != e["passed"]:
-            bad.append(f"{tag}: passed differs from {e['result']}")
+        if (out / e["result"]).is_file():
+            closed = e["bag"] is not None and (out / e["bag"] / "metadata.yaml").is_file()
+            if (json.loads((out / e["result"]).read_text()).get("passed") is True and closed) != e["passed"]:
+                bad.append(f"{tag}: passed differs from {e['result']} (and its bag being closed)")
     counts = m.get("counts", {})
     want = {"scenes": len({e.get("seed") for e in eps}), "attempted": len(eps), "passed": sum(bool(e.get("passed")) for e in eps)}
     bad += [f"counts.{k} {counts.get(k)} != {v}" for k, v in want.items() if counts.get(k) != v]

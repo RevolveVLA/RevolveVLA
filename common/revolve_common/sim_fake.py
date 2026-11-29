@@ -1,6 +1,6 @@
 """CPU stand-ins for sim_session.py + sim_client.py: `FakeSession` has SimSession's constructor and methods, `FakeClient`
 SimClient's loop (wait_ready, reset, start_episode, wait_result, wait_files). No docker, no ROS: each episode writes
-`episode_<n>.json` (the DATAGEN 4.3 schema) and an empty `episode_<n>_bag/` into `out`, numbered on from the highest
+`episode_<n>.json` (the DATAGEN 4.3 schema) and a closed `episode_<n>_bag/` (just its metadata.yaml) into `out`, numbered on from the highest
 file there, as the sim does. `faults` = {op: [kind, ...]}: the next call of that op (wait_ready, reset, wait_result,
 check) raises / returns that SimFault kind once, shared by the relaunches of the session."""
 from __future__ import annotations
@@ -102,6 +102,7 @@ class FakeClient:
         s = self.s
         res = fake_result(s.task, scene_name(s.scene), s.robot, n, bool(s.passes(n)), s.out)
         (s.out / f"episode_{n}_bag").mkdir(exist_ok=True)
+        (s.out / f"episode_{n}_bag" / "metadata.yaml").write_text("rosbag2_bagfile_information: {}\n")     # a closed bag
         (s.out / f"episode_{n}.json").write_text(json.dumps(res))
         self._running = None
         return res

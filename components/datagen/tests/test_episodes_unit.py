@@ -1,6 +1,7 @@
 """core/episodes.py (the scene log + the episode loop), core/manifest.py and job.py on revolve_common's FakeSession: the loop of
 DATAGEN-v2.md 4.4, resume from the log, the manifest entries, a DATAGEN 8.2 job turned into a spec."""
 import json
+import shutil
 
 import pytest
 
@@ -103,17 +104,49 @@ def test_manifest_entries_come_from_the_log_and_the_result_files(tmp_path):
     s, instance = session(tmp_path, seed=7, passes=lambda n: n == 1)
     s.start()
     loop(s, instance, EpisodeSpec(3, 1), seed=7)
-    (instance.parent / "episode_1_bag").rmdir()                    # a run without a bag: bag null
+    shutil.rmtree(instance.parent / "episode_1_bag")  # a run without a bag: bag null
     found = manifest.entries(tmp_path, instance.parent, "t", "r")
-    assert [(e["episode"], e["passed"], e["bag"]) for e in found] == [(0, False, "scene_7/episode_0_bag"), (1, True, None)]
+    assert [(e["episode"], e["passed"], e["bag"]) for e in found] == [(0, False, "scene_7/episode_0_bag"), (1, False, None)]   # no bag: not passed
     assert found[0]["result"] == "scene_7/episode_0.json" and found[0]["scene"] == "scene_7/scene.yaml"
     assert found[0]["datagen"] == {"expert": "fake_v1", "attempt": 0, "wall_s": found[0]["datagen"]["wall_s"]}
     (instance.parent / "episode_0.json").unlink()                  # a try whose result file is gone is left out
     assert [e["episode"] for e in manifest.entries(tmp_path, instance.parent, "t", "r")] == [1]
     m = manifest.build(tmp_path, "t", "r", [instance.parent, tmp_path / "no_scene"], "2026-01-01T00:00:00Z")
-    assert m["counts"] == {"scenes": 1, "attempted": 1, "passed": 1} and m["created"] == "2026-01-01T00:00:00Z"
+    assert m["counts"] == {"scenes": 1, "attempted": 1, "passed": 0} and m["created"] == "2026-01-01T00:00:00Z"
     manifest.write(tmp_path / "manifest.json", m)
     assert manifest.created(tmp_path / "manifest.json") == "2026-01-01T00:00:00Z" and manifest.created(tmp_path / "x") is None
+
+
+def unclosed_first_bag(client, scene_dir):
+    """The client of a sim whose first episode wrote a passed result but never closed its bag."""
+    real = client.wait_files
+
+    def wait_files(n, timeout_s=0):
+        result = real(n)
+        if n == 0:
+            (scene_dir / "episode_0_bag" / "metadata.yaml").unlink()
+        return result
+    client.wait_files = wait_files
+    return client
+
+
+def test_a_passed_try_with_an_unclosed_bag_is_a_failed_try_and_is_retried(tmp_path):
+    s, instance = session(tmp_path)         # every try passes in its result file
+    s.start()
+    client = unclosed_first_bag(s.connect(), instance.parent)
+    log = episodes.run_episodes(client, GEN, "t", "r", instance, 0, EpisodeSpec(attempts=3, per_scene=1))
+    assert [(t["episode"], t["passed"]) for t in log["tries"]] == [(0, False), (1, True)]
+    assert "metadata.yaml" in log["tries"][0]["reason"]
+    found = manifest.entries(tmp_path, instance.parent, "t", "r")
+    assert [(e["episode"], e["passed"]) for e in found] == [(0, False), (1, True)]
+
+
+def test_a_passed_result_without_a_bag_is_not_a_passed_manifest_entry(tmp_path):
+    s, instance = session(tmp_path)
+    s.start()
+    loop(s, instance, EpisodeSpec(1, 1))
+    shutil.rmtree(instance.parent / "episode_0_bag")
+    assert [e["passed"] for e in manifest.entries(tmp_path, instance.parent, "t", "r")] == [False]
 
 
 # ------------------------------------------------------------------ job.py (DATAGEN-v2.md 8.2)

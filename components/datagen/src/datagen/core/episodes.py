@@ -48,6 +48,12 @@ def add_faults(scene_dir: Path, faults: list[str]) -> None:
         write(scene_dir, {**log, "faults": [*log["faults"], *faults]})
 
 
+def bag_closed(scene_dir: Path, n: int) -> bool:
+    """Episode n's bag was closed: rosbag2 writes `metadata.yaml` last. A passed result next to an unclosed bag (or no
+    bag) is not an episode anyone can convert."""
+    return (Path(scene_dir) / f"episode_{n}_bag" / "metadata.yaml").is_file()
+
+
 def accepted(log: Mapping) -> int:
     return sum(t["passed"] for t in log["tries"])
 
@@ -94,8 +100,10 @@ def run_episodes(client: EpisodeClient, generator: Generator, task: str, robot: 
         notes = generator.drive(client, instance, task, robot)
         client.wait_result(n)
         result = client.wait_files(n)
-        log["tries"].append({"attempt": len(log["tries"]), "episode": n, "passed": bool(result["passed"]),
-                             "reason": result.get("reason"), "wall_s": round(clock() - t0, 1),
+        passed = bool(result["passed"]) and bag_closed(scene_dir, n)      # a passed try without a closed bag is retried
+        reason = result.get("reason") if passed == bool(result["passed"]) else f"episode_{n}_bag has no metadata.yaml"
+        log["tries"].append({"attempt": len(log["tries"]), "episode": n, "passed": passed,
+                             "reason": reason, "wall_s": round(clock() - t0, 1),
                              "expert": notes["expert"], "notes": notes.get("notes", "")})
         write(scene_dir, log)
     return log

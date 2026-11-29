@@ -57,8 +57,7 @@ class Expert:
         q = self.s.robot.poses["folded"]
         now = self.io.joints()
         if max(abs(now[j] - t) for j, t in zip(self.s.case["arm_joints"], q)) > self.folded_tol:
-            self.io.move_arm(q, 3.0)
-            self.mark("fold")
+            self.mark("fold", error=round(self.io.move_arm(q, 3.0), 4))
 
     def tcp_world(self, T_b, frame: str | None = None) -> np.ndarray:
         """A frame's origin (default the TCP) in the world: tf in the base frame x the ground-truth base pose."""

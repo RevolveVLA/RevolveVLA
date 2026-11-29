@@ -204,33 +204,43 @@ class RobotIO:
         self.segment(*motion.translation(self.base()[1], goal_xy, v))
 
     # --- arm and hand
-    def play(self, channel: str, path: stream.Path) -> None:
+    def play(self, channel: str, path: stream.Path) -> float:
         """Follows `path` (the arm or hand joints over time) on the stream, then holds its end; returns once the controller has
-        had `stream.SETTLE_S` to reach it. Each streamed point is the path `stream.LEAD_S` ahead, which it reaches in that time."""
+        had `stream.SETTLE_S` to reach it. Each streamed point is the path `stream.LEAD_S` ahead, which it reaches in that time.
+        -> the tracking error left at that moment. The stream publishes a reference and no controller result comes back, so
+        this is the only evidence that the arm reached where the recorded action says it was sent."""
         t0 = self.client.now()
         with self._lock:
             self._ref[channel] = lambda now: path.at(now - t0 + stream.LEAD_S)
         self.wait(path.duration + stream.SETTLE_S)
         with self._lock:
             self._ref[channel] = _hold(path.at(path.duration))
+        return self.tracking_error(channel)
+
+    def tracking_error(self, channel: str) -> float:
+        """How far the channel's joints are from the reference the stream holds them at [rad]: the largest absolute
+        difference over its joints. NaN while a joint has no /joint_states yet."""
+        want, have = self.current(channel), self.joints()
+        errors = [abs(float(w) - have[j]) for w, j in zip(want, self.joint_names[channel]) if j in have]
+        return max(errors) if errors else float("nan")
 
     def current(self, channel: str) -> np.ndarray:
         """Where the stream holds (or is moving) the arm or the hand now."""
         with self._lock:
             return np.asarray(self._ref[channel](self.client.now()))
 
-    def follow(self, trajectory) -> None:
+    def follow(self, trajectory) -> float:
         """A planned `trajectory_msgs/JointTrajectory` for the arm, time-sampled onto the stream (never a goal: DATAGEN-v2.md 5.2).
         It starts from the reference held now, not from the measured joints it was planned from: the recorded action does not
         step by the controller's tracking error."""
         path = stream.from_points(trajectory.points, trajectory.joint_names, self.case["arm_joints"])
-        self.play("arm", path.starting_from(self.current("arm")))
+        return self.play("arm", path.starting_from(self.current("arm")))
 
-    def move_arm(self, q, duration: float) -> None:
-        self.play("arm", stream.min_jerk(self.current("arm"), q, duration))
+    def move_arm(self, q, duration: float) -> float:
+        return self.play("arm", stream.min_jerk(self.current("arm"), q, duration))
 
-    def move_hand(self, q: float, duration: float) -> None:
-        self.play("hand", stream.min_jerk(self.current("hand"), [q], duration))
+    def move_hand(self, q: float, duration: float) -> float:
+        return self.play("hand", stream.min_jerk(self.current("hand"), [q], duration))
 
 
 def _hold(q):

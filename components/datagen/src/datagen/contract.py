@@ -118,7 +118,26 @@ def check_manifest(out: Path, instances: bool = True) -> list[str]:
     return bad
 
 
-def check_bag(types: dict, times: dict, msgs: dict, expected: list[str], images: bool, robot_contract: dict) -> tuple[list[str], dict]:
+def coverage(times: dict, need: list[str], episode_s: float | None) -> dict:
+    """Per topic: how many messages the bag holds and what span they cover, against the episode's own duration.
+
+    rosbag2 writes `metadata.yaml` last, so a closed bag proves the writer exited cleanly. It does not prove the
+    recorder ran for the whole episode: a subscriber that started late, dropped, or was starved leaves a cleanly closed
+    bag with a hole in it. Every rate in `check_bag` is taken over a topic's own first-to-last span, so none of them can
+    see that hole. This records the absolute coverage instead, so a short recording can be told apart from a real
+    failure afterwards. Reported, never judged: a tolerance has to be measured before it may refuse an episode.
+    `fraction` is the covered span over the episode's duration, None when that duration is unknown."""
+    out = {}
+    for topic in need:
+        ts = times.get(topic) or []
+        span = round(ts[-1] - ts[0], 3) if len(ts) > 1 else 0.0
+        out[topic] = {"n": len(ts), "span_s": span,
+                      "fraction": round(span / episode_s, 3) if episode_s and episode_s > 0 else None}
+    return out
+
+
+def check_bag(types: dict, times: dict, msgs: dict, expected: list[str], images: bool, robot_contract: dict,
+              episode_s: float | None = None) -> tuple[list[str], dict]:
     """Problems of one episode bag + a report. `types` {topic: type}, `times` {topic: [receive time s]} (every topic), `msgs`
     {topic: [message]} (the contract's action topics in full; the first KEEP_IMAGES of each camera); `expected` = the frozen
     topics of the scene and robot; `robot_contract` = the robot's parsed contract.yaml. Every frozen and every contract topic
@@ -130,7 +149,8 @@ def check_bag(types: dict, times: dict, msgs: dict, expected: list[str], images:
     bad += [f"topic {t} has no messages" for t in need if t in types and not times[t] and not on_demand(t)]
     if "/tf_static" not in types:
         bad.append("topic /tf_static missing")
-    report = {"topics": len(types), "extra": sorted(set(types) - set(need))}
+    report = {"topics": len(types), "extra": sorted(set(types) - set(need)),
+              "coverage": coverage(times, need, episode_s)}
     cams = [t for t in expected if t.endswith("/image/compressed")] if images else []
     rates = {}
     for t in cams:
@@ -198,7 +218,10 @@ def check_bags(out: Path, record: str, repo: Path = REPO) -> tuple[list[str], di
             continue
         expected = frozen_topics(repo, (out / e["scene"]).resolve(), manifest["robot"], record == "images")
         cams = [t for t in expected if t.endswith("/image/compressed")]
-        problems, reports[e["bag"]] = check_bag(*read_bag(out / e["bag"], decode + cams), expected, record == "images", robot_contract)
+        result = out / e["result"]
+        episode_s = json.loads(result.read_text()).get("duration_s") if result.is_file() else None
+        problems, reports[e["bag"]] = check_bag(*read_bag(out / e["bag"], decode + cams), expected, record == "images",
+                                                robot_contract, episode_s)
         bad += [f"{e['bag']}: {p}" for p in problems]
     return bad, reports
 

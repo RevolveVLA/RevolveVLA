@@ -18,6 +18,7 @@ class ArmPlanner:
         from revolve_sim.moveit import moveit_params
         self.mp = MoveItPy(node_name=node_name, config_dict=moveit_params(repo, robot, urdf))
         self.group, self.tcp, self.plan_frame, self.execute = group, tcp, plan_frame, execute
+        self.last_error = None          # tracking error of the most recent executed plan [rad], None when unknown
         self.arm = self.mp.get_planning_component(group)
         self.psm = self.mp.get_planning_scene_monitor()
         self.model = self.mp.get_robot_model()
@@ -60,7 +61,9 @@ class ArmPlanner:
 
     def run(self, planner: str, goal=None, pose=None, constraints=None, scale=None) -> bool:
         """Plan with the plan-request parameters `planner` (ompl_rrtc, pilz_lin, pilz_circ) to a RobotState `goal` or a TCP
-        `pose` (base frame), then execute (stream) it -> success."""
+        `pose` (base frame), then execute (stream) it -> whether a plan was found and streamed. How far the arm
+        ended from that plan is left in `last_error`: planning and streaming can both succeed while the arm is still
+        short of the goal, and the recorded action is the commanded reference, so nothing else would show it."""
         from geometry_msgs.msg import PoseStamped
         from moveit.planning import PlanRequestParameters
         from moveit_msgs.msg import Constraints
@@ -81,7 +84,7 @@ class ArmPlanner:
             self.arm.set_path_constraints(Constraints())
         if not plan:
             return False
-        self.execute(plan.trajectory.get_robot_trajectory_msg().joint_trajectory)
+        self.last_error = self.execute(plan.trajectory.get_robot_trajectory_msg().joint_trajectory)
         return True
 
     def circ_constraint(self, center):

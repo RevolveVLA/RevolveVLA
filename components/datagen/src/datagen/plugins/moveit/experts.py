@@ -57,7 +57,8 @@ class Expert:
         q = self.s.robot.poses["folded"]
         now = self.io.joints()
         if max(abs(now[j] - t) for j, t in zip(self.s.case["arm_joints"], q)) > self.folded_tol:
-            self.mark("fold", error=round(self.io.move_arm(q, 3.0), 4))
+            error = self.io.move_arm(q, 3.0)
+            self.mark("fold", error=None if error is None else round(error, 4))
 
     def tcp_world(self, T_b, frame: str | None = None) -> np.ndarray:
         """A frame's origin (default the TCP) in the world: tf in the base frame x the ground-truth base pose."""
@@ -82,7 +83,7 @@ class Expert:
         pre_ok = found and self.planner.run("ompl_rrtc", goal=g)
         self.io.wait(0.3)
         e = self.tcp_in_handle() - np.round(1000 * (np.linalg.inv(self.T_h) @ T_pre)[:3, 3], 1)
-        self.mark("pre_grasp", ok=pre_ok, err_mm=e.tolist())
+        self.mark("pre_grasp", ok=pre_ok, err_mm=e.tolist(), error=self.planner.last_error)
         T_cmd, step = T_grasp.copy(), self.T_h[:3, axes]
         T_cmd[:3, 3] -= step @ e[axes] / 1000.0
         self.planner.scene_boxes(self.s.boxes, T_b, skip_link=self.s.handle.name)      # the bar goes between the fingers
@@ -91,7 +92,7 @@ class Expert:
             self.io.wait(0.3)
             e = self.tcp_in_handle()
             err = e[axes] - goal_mm
-            self.mark("at_bar", ok=ok, tcp_mm=e.tolist())
+            self.mark("at_bar", ok=ok, tcp_mm=e.tolist(), error=self.planner.last_error)
             if not ok or max(abs(err)) <= CENTRE_MM:
                 break
             T_cmd[:3, 3] -= step @ err / 1000.0
@@ -150,7 +151,7 @@ class OpenFridgeDoor(Expert):
         T_arc = self.door(self.ARC_ARM) @ self.door(io.articulation or 0.0) @ T_grasp
         ok = self.planner.run("pilz_circ", pose=T_inv @ T_arc, constraints=self.planner.circ_constraint((T_inv @ center)[:3]),
                               scale=self.CIRC_SCALE)
-        self.mark("arm_arc", ok=ok)
+        self.mark("arm_arc", ok=ok, error=self.planner.last_error)
         T_b, _ = io.base()
         hb = (np.linalg.inv(T_b) @ center)[:2]
         io.segment(motion.orbit(hb, self.sign > 0), self.ARC_TOTAL - self.ARC_ARM, self.W_ORBIT)

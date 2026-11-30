@@ -39,6 +39,7 @@ ENTRY = f"{SRC}/entry.py"
 HF = REPO / "cache" / "hf"
 ROSETTA = "/repo/ThirdParty/rosetta/policies/lerobot/lerobot_rosetta"
 GPU_HOST_ENV = "REVOLVE_GPU_MACHINE_HOST"
+LABEL = "revolve.component"
 
 
 def cpath(p) -> str:
@@ -131,7 +132,7 @@ def _job(job_dir, args, component_args, parser, timeout, linger_s, kw, name=None
     c = containers.run(
         docker.from_env(), IMAGE, ["python3", "-m", "revolve_common.wrapper", "--job-dir", cpath(job_dir),
                                    "--parser", parser, "--linger-s", str(linger_s)],
-        detach=True, labels={containers.COMPONENT: "training", containers.JOB: jid}, name=name, **kw)
+        detach=True, labels={LABEL: "training", "revolve.job": jid}, name=name, **kw)
     return Job(c, job_dir, timeout, time.time())
 
 
@@ -185,7 +186,7 @@ def stop(job: Job, timeout=20) -> dict:
 
 def in_image(argv, gpu=False, network=None, timeout=900, env=None) -> tuple[int, str]:
     kw = _base_kw({"HF_HUB_OFFLINE": "1", **(env or {})}, gpu=gpu)
-    c = containers.run(docker.from_env(), IMAGE, list(map(_arg, argv)), detach=True, labels={containers.COMPONENT: "training"},
+    c = containers.run(docker.from_env(), IMAGE, list(map(_arg, argv)), detach=True, labels={LABEL: "training"},
                        network=network, **({} if network else {"network_mode": "none"}), **kw)
     try:
         code = c.wait(timeout=timeout)["StatusCode"]

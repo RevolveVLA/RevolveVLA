@@ -36,7 +36,7 @@ SRC = REPO / "components" / "dataset" / "src"
 IMAGE = os.environ.get("REVOLVE_DATASET_IMAGE", "revolve-dataset:latest")
 INSTALL = REPO / "ThirdParty" / "rosetta" / "install"
 ENTRY = ["python3", "-m", "dataset.cli"]
-LABEL = "revolve.component=dataset"      # revolve_common.containers.COMPONENT, inline: this launcher uses the docker CLI
+LABEL = "revolve.component=dataset"
 ENV = {"HOME": "/tmp", "HF_HUB_OFFLINE": "1", "HF_HOME": "/tmp/hf", "HF_LEROBOT_HOME": "/tmp/hf/lerobot",
        "REVOLVE_REPO": "/repo", "PYTHONPATH": "/repo/common:/repo/components/dataset/src",
        "PYTHONDONTWRITEBYTECODE": "1"}

@@ -1,17 +1,9 @@
-"""docker SDK helpers for the host-side launchers, and the one definition of the container labels.
-
-Every launcher labels what it starts so a sweep can find it again. The keys live here so there is one spelling of each:
-`COMPONENT` says which component owns the container, `JOB` carries the job id inside that component, and `LAUNCH` is a
-per-call tag `run()` uses to clean up a container docker created but could not start. The dataset launcher drives the
-docker CLI instead of this SDK and writes `COMPONENT`'s key inline; keep the two in step.
-"""
+"""docker SDK helpers for the host-side launchers."""
 from __future__ import annotations
 
 import uuid
 
-COMPONENT = "revolve.component"     # which component owns the container
-JOB = "revolve.job"                 # the job id within that component
-LAUNCH = "revolve.launch"           # per-call tag, for cleaning up a container that could not start
+LAUNCH = "revolve.launch"
 
 
 def run(dk, image, command=None, **kw):

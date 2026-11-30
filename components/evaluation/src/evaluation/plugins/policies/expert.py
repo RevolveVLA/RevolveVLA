@@ -41,5 +41,5 @@ class Expert(Policy):
         from revolve_common.sim_session import stop_sims
         stop_sims(container_prefix(self.train.out))
 
-    def client_args(self, item):
+    def client_args(self, item, ckpt):
         return ["--spec", json.dumps(self.spec.train.raw), "--instance", str(item.scene)]

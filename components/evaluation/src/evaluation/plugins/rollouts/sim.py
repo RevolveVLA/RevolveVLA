@@ -7,9 +7,10 @@ recorder) relaunches the sim (up to `infra_retries` per config) and runs the epi
 failed episodes.
 
 The record is the evaluator's verdict (DATAGEN 4.3): passed, phases {name: status}, failed_phase, reason, duration_s, episode,
-bag, result_file, and the policy's `notes` (the expert's: kept beside the verdict, an `error: ...` note included, as datagen
-keeps them); `error` when there is none: `wall limit` (the client ran over `wall_s`), `interrupted`, `infrastructure`, or the
-client's failure.
+bag, result_file, and what the policy client put in `episode.json`: `steps`, a served policy's `chunks` and `inference` (n,
+mean_s, max_s, hz: evaluation.served; null for a policy that measured none) and the policy's `notes` (the expert's: kept beside
+the verdict, an `error: ...` note included, as datagen keeps them); `error` when there is none: `wall limit` (the client ran
+over `wall_s`), `interrupted`, `infrastructure`, or the client's failure.
 
 Params (yaml `rollout: {plugin: sim, ...}`): `record` (images | no-images, default images: a policy needs the cameras, the
 oracle and the expert do not), `wall_s` (wall seconds per episode, 600), `ready_s` (wall seconds to be ready, 180),
@@ -109,10 +110,11 @@ class SimRollout(Rollout):
         out = Path(out).resolve()
         out.mkdir(parents=True, exist_ok=True)
         try:
-            episode = self._episode(item, out, policy, gui)
+            episode = self._episode(item, out, policy, ckpt, gui)
             res = episode["result"]
             record = try_record(seed, item, out, policy, ckpt, episode=episode["episode"], resets=episode["resets"],
-                                steps=episode.get("steps"), phases={p["name"]: p["status"] for p in res["phases"]},
+                                steps=episode.get("steps"), chunks=episode.get("chunks"),
+                                inference=episode.get("inference"), phases={p["name"]: p["status"] for p in res["phases"]},
                                 failed_phase=res["failed_phase"], reason=res["reason"], check=res["check"],
                                 passed=bool(res["passed"]), duration_s=res["duration_s"], bag=res["bag"],
                                 result_file=res["result_file"], notes=episode.get("notes"), error=None)
@@ -144,8 +146,8 @@ class SimRollout(Rollout):
                 self.scenes[key] = Scene(self.session(item, sim_out, name, domain, gui), name, self.infra_retries)
             return self.scenes[key]
 
-    def _episode(self, item, out: Path, policy, gui: bool) -> dict:
-        args = policy.client_args(item)
+    def _episode(self, item, out: Path, policy, ckpt, gui: bool) -> dict:
+        args = policy.client_args(item, ckpt)
         (out / "episode.json").unlink(missing_ok=True)
         scene = self._scene(item, out, gui)
         with scene.lock:

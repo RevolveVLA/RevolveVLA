@@ -1,5 +1,6 @@
 """SmolVLA on the new simulator: the checkpoint is served by a policy service container (the training image: LeRobot + torch + the
-GPU, `evaluation.policy_service`, started at the first `client_args` and shared by every rollout of the run) and the policy client
+GPU, `evaluation.policy_service`, started at the first `client_args` and shared by every rollout of the run; it serves the
+checkpoint the pipeline resolved, the one results.json records, which is not resolved again here) and the policy client
 in the sim's client container (`rollout_client --serve`, evaluation.served) builds the observation from the sim's topics and streams
 the chunk's actions at 30 Hz (no blend: `actions_per_chunk` actions of each chunk are sent, then the next chunk is asked for).
 
@@ -22,7 +23,7 @@ from pathlib import Path
 from revolve_common.sim_session import REPO
 
 from ...core.errors import EvalError
-from ...core.interfaces import Policy
+from ...core.interfaces import Policy, ResolvedCkpt
 from ...core.registry import REGISTRY
 from ...core.sims import sim_prefix
 from ...core.task import load_task
@@ -105,13 +106,7 @@ class SmolVLA(Policy):
         self.spec, self.params = spec, dict(params)
         self.lock, self.service, self.starting = threading.Lock(), None, None
 
-    # ---- seams: what the CPU tests replace
-    def ckpt_dir(self) -> Path:
-        s = self.spec
-        if s.ckpt is None:
-            raise EvalError("policy smolvla: needs a `ckpt:`")
-        return Path(REGISTRY.create("ckpt", s.ckpt.source, s, s.ckpt.params).resolve().path)
-
+    # ---- seam: what the CPU tests replace
     def new_service(self, ckpt: Path, state_dim: int) -> Service:
         return Service(f"{sim_prefix(self.spec)}-policy", ckpt, state_dim, self.params.get("image", IMAGE),
                        self.params.get("device", "cuda"))
@@ -123,12 +118,15 @@ class SmolVLA(Policy):
         except ValueError as e:
             raise EvalError(f"policy smolvla: {e}") from e
 
-    def url(self) -> str:
-        """The service's url; it is started by the first caller (one per policy, shared by the run's rollouts)."""
+    def url(self, ckpt: ResolvedCkpt | None) -> str:
+        """The url of the service of `ckpt` (the pipeline's resolved checkpoint); it is started by the first caller (one per
+        policy, shared by the run's rollouts)."""
         with self.lock:
             if self.service is None:
+                if ckpt is None:
+                    raise EvalError("policy smolvla: needs a `ckpt:`")
                 contract = self.contract()
-                service = self.new_service(self.ckpt_dir(), contract.state_dim)
+                service = self.new_service(Path(ckpt.path), contract.state_dim)
                 atexit.register(service.stop)
                 self.starting = service
                 try:
@@ -142,12 +140,12 @@ class SmolVLA(Policy):
                 self.service = service
             return self.service.url
 
-    def client_args(self, item):
+    def client_args(self, item, ckpt):
         per_chunk = int(self.params.get("actions_per_chunk") or self.spec.runner.n_action_steps)
         task = load_task(self.spec.train.task, self.spec.root)
         if task is None:
             raise EvalError(f"policy smolvla: no task {self.spec.train.task!r} under {self.spec.root / 'specs' / 'tasks'}")
-        serve = {"url": self.url(), "prompt": task.prompt, "robot": self.spec.train.robot, "actions_per_chunk": per_chunk,
+        serve = {"url": self.url(ckpt), "prompt": task.prompt, "robot": self.spec.train.robot, "actions_per_chunk": per_chunk,
                  "image_size": self.params.get("image_size")}
         return ["--serve", json.dumps(serve)]
 

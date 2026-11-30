@@ -54,8 +54,9 @@ with no rollout yet shows 0) `rollouts` done of `expected` (`count` x `rollouts`
 headline: the policy alone), `pass_rate_with_retries`, the two counts and `stack_errors`, and `seeds`. `all` pools the sets.
 Each row of `seeds` has `seed`, `rollout` (the try's folder name), `first_try_passed`, `outcome` (the final verdict: `pass`,
 `fail` or `error`), `failed_phase` and `reason` (how the last try ended: `success`, `timeout_s`, `budget_s`, `while`,
-`sanity`, `reset`, `wall_limit`, `stack_error`), `tries`, `error` and `bag`. A run that is interrupted or runs one `--set`
-still writes the whole file, so check `complete`.
+`sanity`, `reset`, `wall_limit`, `stack_error`), `tries`, `error`, `bag`, and `chunks` and `inference` (how fast a served
+policy was answered on the last try, as its `episode.json` has them; null for a policy that measured none). A run that is
+interrupted or runs one `--set` still writes the whole file, so check `complete`.
 
 ## Run
 

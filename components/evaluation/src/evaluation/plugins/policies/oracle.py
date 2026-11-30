@@ -17,7 +17,7 @@ class Oracle(Policy):
         if params:
             raise EvalError(f"policy oracle: takes no parameters, got {sorted(params)}")
 
-    def client_args(self, item):
+    def client_args(self, item, ckpt):
         bags = [e["bag"] for e in item.episodes if e.get("passed") and e.get("bag")]
         if not bags:
             raise EvalError(f"policy oracle: no passed datagen episode with a bag for seed {item.config.seed} "

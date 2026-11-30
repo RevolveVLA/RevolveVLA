@@ -14,6 +14,7 @@ from datagen.core.spec import parse as parse_train
 
 from evaluation import oracle_actions as O
 from evaluation import rollout_client as C
+from evaluation import served
 from evaluation.core.errors import EvalError
 from evaluation.core.interfaces import EvalItem
 from evaluation.core.registry import REGISTRY
@@ -282,8 +283,8 @@ def test_stop_removes_the_runs_containers_and_starts_no_sim(item, tmp_path):
 
 def test_the_expert_policy_hands_the_training_spec_and_the_instance_to_the_client(item):
     assert (expert.name, expert.needs_ckpt, expert.client_only) == ("expert", False, True)
-    assert expert.client_args(item) == ["--spec", json.dumps(spec.train.raw), "--instance", str(item.scene)]
-    assert expert.client_args(EvalItem(Config("heldout", 3), item.scene)) == expert.client_args(item)     # no bag needed
+    assert expert.client_args(item, None) == ["--spec", json.dumps(spec.train.raw), "--instance", str(item.scene)]
+    assert expert.client_args(EvalItem(Config("heldout", 3), item.scene), None) == expert.client_args(item, None)     # no bag needed
     with pytest.raises(EvalError, match="takes no parameters"):
         REGISTRY.create("policy", "expert", spec, {"x": 1})
     REGISTRY.create("rollout", "sim", spec, {}).validate(expert)
@@ -391,3 +392,29 @@ def test_a_stale_simulator_install_stops_the_run_at_the_rollout(monkeypatch):
     monkeypatch.setattr(sim_guard, "problem", lambda repo: "the installed revolve_sim does not match the source")
     with pytest.raises(EvalError, match="does not match the source"):
         S.SimRollout(spec, {})
+
+
+class ServedLike(InProcess):
+    """A client that writes the episode.json a served policy writes: its stats through `served.summary`."""
+    stats = None
+
+    def run_client(self, session, rollout, args, reset, log):
+        C.episode(session.connect(), rollout, reset, 5.0, lambda n: served.summary(self.stats))
+        return 0
+
+
+SERVED = {"steps": 40, "chunks": 2, "inference_s": [0.25, 0.75]}
+NO_CHUNK = {"steps": 0, "chunks": 0, "inference_s": []}
+
+
+@pytest.mark.parametrize("stats, chunks, inference", [
+    (SERVED, 2, {"n": 2, "mean_s": 0.5, "max_s": 0.75, "hz": 2.0}),
+    (NO_CHUNK, 0, {"n": 0, "mean_s": None, "max_s": None, "hz": None}),
+    (None, None, None),                                                       # the oracle's episode.json has neither
+])
+def test_the_record_carries_the_served_chunks_and_latency_unchanged(item, tmp_path, stats, chunks, inference):   # C2: record copies episode.json
+    r = ServedLike(stats=stats) if stats else InProcess()
+    rec = run(r, item, tmp_path, policy=oracle)
+    assert "chunks" in rec and "inference" in rec and (rec["chunks"], rec["inference"]) == (chunks, inference)
+    on_disk = json.loads((tmp_path / "set" / "3_r0" / "rollout.json").read_text())
+    assert (on_disk["chunks"], on_disk["inference"]) == (chunks, inference)

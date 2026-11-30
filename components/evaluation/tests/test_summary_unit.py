@@ -4,6 +4,8 @@ import json
 import pytest
 
 from evaluation.core import results
+from evaluation.core.interfaces import Rollout
+from evaluation.core.registry import REGISTRY
 
 import test_cli_unit as T
 
@@ -161,3 +163,46 @@ def test_a_run_that_did_only_one_set_lists_the_other_as_empty(tmp_path):
     assert s["sets"]["train"]["complete"] is True
     assert (s["sets"]["heldout"]["rollouts"], s["sets"]["heldout"]["expected"], s["sets"]["heldout"]["complete"]) == (0, 6, False)
     assert s["complete"] is False
+
+
+# ------------------------------------------------------------------ the served latency in the rows
+LAT1 = {"chunks": 3, "inference": {"n": 3, "mean_s": 0.5, "max_s": 0.75, "hz": 2.0}}
+LAT2 = {"chunks": 8, "inference": {"n": 8, "mean_s": 0.25, "max_s": 0.5, "hz": 4.0}}
+
+
+def served(a, **lat):
+    return a | {"record": a["record"] | lat}
+
+
+def test_a_row_shows_the_last_tries_chunks_and_inference_or_none(tmp_path):                  # C2: seed_rows from the last try
+    held = {"1_r0": entry(1, served(attempt(False, "timeout_s", "grasp"), **LAT1), served(attempt(True, "success"), **LAT2)),
+            "2_r0": entry(2, attempt(True, "success"))}                                     # no chunks / inference in its record
+    r = rows(make(tmp_path, held=held).summary("p", {"held": 2}))
+    assert (r["1_r0"]["chunks"], r["1_r0"]["inference"]) == (8, LAT2["inference"])
+    assert "chunks" in r["2_r0"] and "inference" in r["2_r0"] and (r["2_r0"]["chunks"], r["2_r0"]["inference"]) == (None, None)
+    by_key = {row["rollout"]: row for row in results.seed_rows(held)}
+    assert (by_key["1_r0"]["chunks"], by_key["2_r0"]["inference"]) == (8, None)
+
+
+@REGISTRY.register("rollout", "latency")
+class Latency(Rollout):
+    LAT = {100: LAT1, 102: LAT2}                                                           # seed 101's record has neither
+
+    def __init__(self, spec, params):
+        pass
+
+    def run(self, item, out, *, seed, runner, policy, ckpt, gui=False):
+        out.mkdir(parents=True, exist_ok=True)
+        return {"passed": True, "dir": str(out), **self.LAT.get(seed, {})}
+
+
+def test_the_pipeline_keeps_each_tries_chunks_and_inference_into_results_and_summary(tmp_path):   # C2: results.json tries + summary rows
+    sp = T.SPEC | {"rollout": {"plugin": "latency"}, "sets": {"heldout": T.SPEC["sets"]["heldout"]}, "rollouts": 1}
+    assert T.evaluate(tmp_path, "rollout", spec=sp) == 0
+    block = json.loads((tmp_path / "run" / "results.json").read_text())["sets"]["heldout"]["rollouts"]
+    got = {int(k.split("_")[0]): e["tries"][-1]["record"] for k, e in block.items()}
+    assert sorted(got) == [100, 101, 102]
+    assert [got[x].get("chunks") for x in (100, 101, 102)] == [3, None, 8] and got[102]["inference"] == LAT2["inference"]
+    seeds = {int(r["rollout"].split("_")[0]): r for r in summary_file(tmp_path)["sets"]["heldout"]["seeds"]}
+    assert [(seeds[x]["chunks"], seeds[x]["inference"]) for x in (100, 101, 102)] == [
+        (3, LAT1["inference"]), (None, None), (8, LAT2["inference"])]

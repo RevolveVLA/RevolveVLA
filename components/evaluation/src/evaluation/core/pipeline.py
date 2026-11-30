@@ -134,7 +134,7 @@ class Pipeline:
                     self.rollout_workers(), self.gui, self.log, self.abort)
         try:
             for item in (it for b in built.values() for it in b.items):     # refuse a config the policy cannot run up front
-                p.policy.client_args(item)                                   # (a served policy starts its service here)
+                p.policy.client_args(item, ckpt)                             # (a served policy starts its service here)
             for n in names:
                 self.results.set(n)["rollout_policy"] = policy
                 self.results.set(n)["configs"] = [dict(c.config.to_dict(), scene=str(c.scene)) for c in built[n].items]

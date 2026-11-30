@@ -81,9 +81,11 @@ class Policy(ABC):
     needs_ckpt: bool = True         # False: the policy brings its own actions (the oracle replays the expert's)
     client_only: bool = False       # True: no policy server container, the client side produces the actions
 
-    def client_args(self, item: EvalItem) -> list[str]:
+    def client_args(self, item: EvalItem, ckpt: ResolvedCkpt | None) -> list[str]:
         """The command line arguments of the policy client (rollout_client.py) for the scene `item`. Called for every
-        config before any rollout: raise an EvalError for a config the policy cannot run."""
+        config before any rollout: raise an EvalError for a config the policy cannot run. `ckpt` = the run's checkpoint as
+        the pipeline resolved it once (the one results.json records; None for a policy that needs none): a policy that
+        serves a checkpoint serves this one and never resolves its own."""
         return []
 
     def plan(self, item: EvalItem) -> Result:

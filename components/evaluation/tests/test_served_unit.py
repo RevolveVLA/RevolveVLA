@@ -15,7 +15,7 @@ from evaluation import policy_wire as PW
 from evaluation import rollout_client as C
 from evaluation import served as S
 from evaluation.core.errors import EvalError
-from evaluation.core.interfaces import EvalItem
+from evaluation.core.interfaces import EvalItem, ResolvedCkpt
 from evaluation.core.registry import REGISTRY
 from evaluation.core.spec import RunnerSpec
 from evaluation.plugins.policies import smolvla as P
@@ -276,6 +276,9 @@ def spec(**kw):
                            runner=RunnerSpec(), **kw)
 
 
+CKPT = ResolvedCkpt(str(P.REPO / "runs" / "ckpts" / "c"), {"source": "local", "path": "runs/ckpts/c"})
+
+
 class FakeService:
     def __init__(self, ckpt, state_dim):
         self.ckpt, self.state_dim, self.url, self.events = ckpt, state_dim, "http://127.0.0.1:1", []
@@ -292,7 +295,6 @@ class FakeService:
 
 def policy(monkeypatch, params=None, **kw):
     p = REGISTRY.create("policy", "smolvla", spec(**kw), params or {})
-    monkeypatch.setattr(p, "ckpt_dir", lambda: P.REPO / "runs" / "ckpts" / "c")
     monkeypatch.setattr(p, "new_service", lambda ckpt, dim: p.__dict__.setdefault("made", FakeService(ckpt, dim)))
     monkeypatch.setattr(P.atexit, "register", lambda f: None)
     return p
@@ -301,7 +303,7 @@ def policy(monkeypatch, params=None, **kw):
 def test_client_args_start_the_service_once_and_describe_the_policy(monkeypatch):
     p = policy(monkeypatch)
     item = EvalItem(Config("heldout", 501), P.REPO / "scene.yaml")
-    a1, a2 = p.client_args(item), p.client_args(item)
+    a1, a2 = p.client_args(item, CKPT), p.client_args(item, CKPT)
     assert a1 == a2 and a1[0] == "--serve" and p.made.events == [("start", 300.0)] and p.made.state_dim == 11
     assert json.loads(a1[1]) == {"url": "http://127.0.0.1:1", "prompt": "open the fridge door", "robot": "mobile_panda",
                                  "actions_per_chunk": 20, "image_size": None}
@@ -312,20 +314,20 @@ def test_client_args_start_the_service_once_and_describe_the_policy(monkeypatch)
 
 def test_an_aborted_run_stops_the_service_as_a_finished_one_does(monkeypatch):
     p = policy(monkeypatch)
-    p.client_args(EvalItem(Config("heldout", 501), P.REPO / "scene.yaml"))
+    p.client_args(EvalItem(Config("heldout", 501), P.REPO / "scene.yaml"), CKPT)
     p.stop()
     assert p.made.events == [("start", 300.0), "stop"]
 
 
 def test_params_override_the_chunk_and_the_image_size_and_unknown_ones_fail(monkeypatch):
     p = policy(monkeypatch, {"actions_per_chunk": 10, "image_size": 256, "startup_s": 5})
-    serve = json.loads(p.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"))[1])
+    serve = json.loads(p.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"), CKPT)[1])
     assert serve["actions_per_chunk"] == 10 and serve["image_size"] == 256 and p.made.events == [("start", 5.0)]
     with pytest.raises(EvalError, match="unknown parameters.*speed"):
         REGISTRY.create("policy", "smolvla", spec(), {"speed": 1})
     other = REGISTRY.create("policy", "smolvla", SimpleNamespace(**{**vars(spec()), "train": SimpleNamespace(task="open_fridge_door", robot="x")}), {})
     with pytest.raises(EvalError, match="policy smolvla: no contract for robot 'x'"):
-        other.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"))
+        other.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"), CKPT)
 
 
 def test_the_service_container_is_the_training_image_on_the_gpu_with_the_ckpt_read_only(tmp_path):
@@ -396,7 +398,7 @@ def test_the_service_is_stopped_and_the_run_refused_for_a_checkpoint_of_other_ca
     FakeService.health = {**GOOD, "cameras": ["camera1", "camera2", "camera3"]}
     try:
         with pytest.raises(EvalError, match="checkpoint c does not fit the contract of robot mobile_panda: cameras"):
-            p.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"))
+            p.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"), CKPT)
     finally:
         FakeService.health = {"ready": True, **GOOD}
     assert p.made.events == [("start", 300.0), "stop"] and p.service is None
@@ -420,7 +422,7 @@ def test_an_abort_during_the_model_load_removes_the_container_and_ends_the_start
 
     def start():
         try:
-            p.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"))
+            p.client_args(EvalItem(Config("heldout", 1), P.REPO / "s.yaml"), CKPT)
         except EvalError as e:
             outcome.append(str(e))
     t = threading.Thread(target=start)

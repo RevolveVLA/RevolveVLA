@@ -74,14 +74,16 @@ def ckpt_id(ckpt: Mapping | None) -> str | None:
 
 def seed_rows(rollouts: Mapping[str, Mapping]) -> list[dict]:
     """One row per rollout: seed, key, whether its first try passed, outcome (pass | fail | error: the final verdict), the last
-    try's failed phase (None when it passed) and how it ended."""
+    try's failed phase (None when it passed), how it ended and how fast its policy was served (the record's `chunks` and
+    `inference`, None when the policy measured none)."""
     rows = []
     for key, r in rollouts.items():
         last = r["tries"][-1]
         rows.append({"seed": r["seed"], "rollout": key, "first_try_passed": bool(r["tries"][0]["passed"]), "outcome": "pass" if r["passed"] else "error"
                      if last["record"].get("error") else "fail", "failed_phase": failure(last),
                      "reason": last.get("termination") or termination(last["record"]), "tries": len(r["tries"]),
-                     "error": last["record"].get("error"), "bag": last["record"].get("bag")})
+                     "error": last["record"].get("error"), "bag": last["record"].get("bag"),
+                     "chunks": last["record"].get("chunks"), "inference": last["record"].get("inference")})
     return rows
 
 

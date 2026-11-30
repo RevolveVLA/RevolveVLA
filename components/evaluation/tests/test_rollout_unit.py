@@ -28,9 +28,9 @@ def test_policies():
 
 def test_the_oracle_replays_the_first_passed_bag_of_the_config(tmp_path):
     eps = ({"passed": False, "bag": "/b/0"}, {"passed": True, "bag": None}, {"passed": True, "bag": "/b/2"}, {"passed": True, "bag": "/b/3"})
-    assert oracle.client_args(EvalItem(Config("train", 1), tmp_path, eps)) == ["--bag", "/b/2"]
+    assert oracle.client_args(EvalItem(Config("train", 1), tmp_path, eps), None) == ["--bag", "/b/2"]
     with pytest.raises(EvalError, match="no passed datagen episode with a bag for seed 1"):
-        oracle.client_args(EvalItem(Config("train", 1), tmp_path, eps[:2]))
+        oracle.client_args(EvalItem(Config("train", 1), tmp_path, eps[:2]), None)
 
 
 def test_fake_contract_and_scripted_verdicts(item, tmp_path):

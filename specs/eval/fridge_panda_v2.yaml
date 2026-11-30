@@ -18,4 +18,4 @@ rollout: {plugin: sim}                         # plugin params: record, wall_s, 
 rollouts: 2                                    # per config
 retries: 0
 runner: {n_action_steps: 20, chunk_size_threshold: 0}
-run: {workers: 2, headless: true}
+run: {workers: 1, headless: true}              # the service serializes requests: a second episode inflates the latency the score depends on

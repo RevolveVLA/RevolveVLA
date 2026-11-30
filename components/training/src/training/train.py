@@ -14,6 +14,8 @@ lerobot-train writes into <out>.partial/lerobot; only a finished run's checkpoin
 save_every (experiment training.save_every -> --save_freq): each earlier checkpoint's pretrained_model/ is copied to
 <out>_<step>/ (LeRobot's step name, e.g. ckpt_010000) as soon as LeRobot has written it, while the training runs
 (CheckpointCopier; backends local and gpu_machine).
+With a validation dataset, record_validation() then measures each saved checkpoint on it (validation.py) and adds
+val_losses [[step, loss], ...] to train.json; without one, nothing of this runs.
 """
 from __future__ import annotations
 
@@ -240,3 +242,37 @@ def finalize(p: dict, progress: dict | None = None, extra: dict | None = None, c
     os.replace(tmp, out)
     shutil.rmtree(partial, ignore_errors=True)
     return info
+
+
+def saved_checkpoints(out) -> list[tuple[int, Path]]:
+    """[(step, dir)] of a finished run, oldest first: each <out>_<step>/ (save_every) and <out>/ at its last step.
+    An <out>_<step>/ at or past the last step is not this run's (an earlier run's, or another job's) and is left out."""
+    out = Path(out)
+    final = int(json.loads((out / "train.json").read_text())["steps"])
+    earlier = [(int(d.name.rsplit("_", 1)[1]), d) for d in out.parent.glob(f"{out.name}_*")
+               if d.is_dir() and d.name.rsplit("_", 1)[1].isdigit()]
+    return sorted((s, d) for s, d in earlier if s < final) + [(final, out)]
+
+
+def record_validation(out, val_dataset, validate) -> None:
+    """Measures every saved checkpoint of the finished run at <out> with validate(checkpoint_dir, val_dataset) ->
+    float and adds to <out>/train.json: val_dataset, val_losses [[step, loss], ...] (the steps of `losses`) and, for
+    a checkpoint it could not measure, val_errors [[step, reason], ...]. The checkpoint is the product and a missing
+    number is not worth it: nothing here raises, a failure is only reported (PROGRESS val_error)."""
+    try:
+        losses, errors = [], []
+        for step, ckpt in saved_checkpoints(out):
+            progress(phase="validate", step=step)
+            try:
+                losses.append([step, validate(ckpt, val_dataset)])
+            except Exception as e:
+                errors.append([step, f"{type(e).__name__}: {e}"[-300:]])
+        meta = Path(out) / "train.json"
+        info = json.loads(meta.read_text())
+        info.update(val_dataset=str(val_dataset), val_losses=losses, **({"val_errors": errors} if errors else {}))
+        tmp = meta.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(info, indent=1))
+        os.replace(tmp, meta)
+        progress(phase="validated", val_losses=losses, val_errors=errors)
+    except Exception as e:
+        progress(val_error=f"{type(e).__name__}: {e}"[-300:])

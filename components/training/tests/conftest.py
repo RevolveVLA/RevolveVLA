@@ -77,15 +77,17 @@ def recovery_manifest(manifest: Path, out: Path) -> Path:
 
 
 def make_datasets():
-    """{"turn_0": demo-only dataset, "turn_1": demo + recovery merged} (host paths), cached in CACHE."""
+    """{"turn_0": demo-only dataset, "recovery": the manifest's val episodes, "turn_1": both merged} (host paths),
+    cached in CACHE."""
     D = preflight()
-    out = {"turn_0": CACHE / "turn_0" / "dataset", "turn_1": CACHE / "turn_1" / "dataset"}
+    out = {"turn_0": CACHE / "turn_0" / "dataset", "recovery": CACHE / "recovery" / "dataset",
+           "turn_1": CACHE / "turn_1" / "dataset"}
     if all((d / "meta" / "info.json").is_file() for d in out.values()):
         return out
     if not MANIFEST.is_file():
         pytest.fail(f"no datagen manifest {MANIFEST}: run ./revolve test dataset first, or set REVOLVE_TRAINING_MANIFEST",
                     pytrace=False)
-    recovery = CACHE / "recovery" / "dataset"
+    recovery = out["recovery"]
     r0 = D.convert([MANIFEST], out["turn_0"], 0, split="train")
     assert r0["exit"] == 0, r0
     r1 = D.convert([recovery_manifest(MANIFEST, CACHE / "recovery" / "manifest.json")], recovery, 1, split="val")

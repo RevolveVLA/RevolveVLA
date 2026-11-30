@@ -1,7 +1,8 @@
 """Host side: run training and serve jobs in revolve-training (docker SDK) under revolve_common.wrapper.
 
   res = train(dataset, out, mode=..., base=..., prev=None, steps=..., batch_size=..., backend="local",
-              settings={}, save_every=None)      # -> out/ = the final checkpoint + train.json (+ out_<step>/)
+              settings={}, save_every=None, val_dataset=None)   # -> out/ = the final checkpoint + train.json
+                                                                # (+ out_<step>/; + val_losses with val_dataset)
   job = start_train(...); res = finish(job)      # start = non-blocking; /status on job.ip():8000
   job = start_serve(ckpt, job_dir, network)      # policy server on an INTERNAL docker network only
   code, out = in_image(argv, gpu=False, network=None)   # one-off command (tests, parity)
@@ -137,8 +138,8 @@ def _job(job_dir, args, component_args, parser, timeout, linger_s, kw, name=None
 
 
 def start_train(dataset, out, *, mode="finetune_last", base="lerobot/smolvla_base", prev=None, steps, batch_size,
-                backend="local", settings=None, save_every=None, seed=1000, log_freq=10, num_workers=4, job_dir=None,
-                timeout=4 * 3600.0, linger_s=0.0, network=None) -> Job:
+                backend="local", settings=None, save_every=None, val_dataset=None, seed=1000, log_freq=10, num_workers=4,
+                job_dir=None, timeout=4 * 3600.0, linger_s=0.0, network=None) -> Job:
     out = Path(out)
     job_dir = job_dir or out.parent / "jobs" / f"train_{out.name}"
     name = f"{Path(job_dir).parent.parent.name}_{Path(job_dir).name}"
@@ -151,6 +152,8 @@ def start_train(dataset, out, *, mode="finetune_last", base="lerobot/smolvla_bas
         args += ["--prev", prev]
     if save_every:
         args += ["--save-every", save_every]
+    if val_dataset:
+        args += ["--val-dataset", str(val_dataset)]
     kw = _backend_kw(backend, _base_kw(gpu=backend == "local"))
     kw["network"] = network
     return _job(job_dir, args, dict(args=list(map(str, args))), "progress:parse", timeout, linger_s, kw)

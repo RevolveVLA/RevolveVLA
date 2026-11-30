@@ -78,7 +78,7 @@ def runs(datasets, numbers):
         return g
 
     def local():
-        out["t0"] = train("t0", datasets["turn_0"], mode="from_base")
+        out["t0"] = train("t0", datasets["turn_0"], mode="from_base", val_dataset=datasets["recovery"])
         t0_done.set()
         prev = out["t0"]["ckpt"]
         ths = [threading.Thread(target=lambda: out.__setitem__("t1", train("t1", datasets["turn_1"], mode="finetune_last",
@@ -181,6 +181,13 @@ def test_checkpoint_written(runs):
     import train as T
     assert T.sha256(ck / "model.safetensors") == info["model_sha256"]
     assert not (ck.parent / "ckpt.partial").exists()
+
+
+def test_validation_loss_is_recorded_beside_the_training_loss(runs):
+    # the held-out episodes (conftest's `recovery` dataset) measured on the final checkpoint, in the real image
+    info = load(runs["t0"]["ckpt"] / "train.json")
+    assert "val_errors" not in info, info.get("val_errors")
+    assert [s for s, _ in info["val_losses"]] == [STEPS] and all(math.isfinite(l) for _, l in info["val_losses"])
 
 
 def test_finetune_last_starts_from_previous_weights(runs, datasets, numbers):

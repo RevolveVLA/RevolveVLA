@@ -46,6 +46,14 @@ def test_the_repo_examples_load(name):
     assert all(s.pool.initial[0] >= 500 for s in spec.sets.values() if s.kind == "heldout")
 
 
+@pytest.mark.parametrize("name", ["fridge_smolvla_phases", "fridge_smolvla_dagger"])
+def test_the_smolvla_recovery_specs_sample_their_own_minable_scenes(name):
+    spec = S.load(REPO / "specs" / "eval" / f"{name}.yaml", REPO)
+    (s,) = spec.sets.values()
+    taken = [r for p in spec.train.splits for r in p.pool.ranges()] + [(500, 599)]       # training, aside, the held-out set of fridge_smolvla_v2
+    assert (s.kind, s.count) == ("sampled", 5) and not any(s.pool.ranges()[0][0] <= b and a <= s.pool.ranges()[0][1] for a, b in taken)
+
+
 def test_values_and_defaults(root):
     spec = parse(root)
     assert spec.train.out == "runs/train_run" and spec.ckpt == S.CkptSpec("local", {"path": "runs/ckpts/x"})
@@ -117,7 +125,7 @@ def test_the_default_hash_is_as_before_the_aggregate_field(root):
     import hashlib, json
     spec = parse(root)
     d = dataclasses.asdict(spec) | {"train": spec.train.hash}
-    d.pop("out"), d.pop("run")
+    d.pop("out"), d.pop("run"), d.pop("recovery")
     assert "aggregate" in d["runner"]
     del d["runner"]["aggregate"]
     assert spec.hash == hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
@@ -165,6 +173,19 @@ def test_errors_name_the_yaml_path(root, edits, match):
         parse(root, **edits)
 
 
+def test_a_sampled_set_is_drawn_like_a_held_out_one_but_is_not_one(root):
+    sampled = {"count": 2, "pool": {"initial": [100, 109]}, "kind": "sampled"}
+    spec = parse(root, sets={"s": sampled, "h": {"count": 1, "pool": {"initial": [200, 201]}}})
+    assert (spec.sets["s"].kind, spec.sets["s"].plugin, spec.sets["s"].pool.ranges()) == ("sampled", "heldout", [(100, 109)])
+    assert spec.sets["h"].kind == "heldout" and spec.pool_ranges("s") == [(100, 109)]
+    assert spec.leakage()["sets"] == {"s": {"kind": "sampled", "pool": [(100, 109)]}, "h": {"kind": "heldout", "pool": [(200, 201)]}}
+    assert parse(root, sets={"s": sampled}).hash != parse(root, sets={"s": sampled | {"kind": "heldout"}}).hash
+    with pytest.raises(SpecError, match=r"sets.s.kind: 'train' is not heldout"):
+        parse(root, sets={"s": sampled | {"kind": "train"}})
+    with pytest.raises(SpecError, match=r"sets.s.pool: seeds \[8, 12\] overlap \[0, 9\] of training split 'train'"):
+        parse(root, sets={"s": sampled | {"pool": {"initial": [8, 12]}}})
+
+
 def test_narrower_randomisers_are_kept_and_the_unrecorded_training_pool_may_be_reused(root):
     spec = parse(root, sets={"h": {"count": 1, "pool": {"initial": [20, 24]},
                                    "randomisers": {"fake_datagen": {"x": [-0.1, 0.1]}}}})
@@ -175,3 +196,25 @@ def test_unreadable_yaml(tmp_path):
     (tmp_path / "bad.yaml").write_text("a: [")
     with pytest.raises(SpecError, match="cannot read"):
         S.load(tmp_path / "bad.yaml")
+
+
+def test_run_reset_is_relaunch_or_warm_and_not_hashed(root):
+    assert parse(root).run.reset == "relaunch"
+    warm = parse(root, run={"reset": "warm", "workers": 2})
+    assert warm.run == S.RunSpec(2, True, "warm") and warm.hash == parse(root).hash
+    with pytest.raises(SpecError, match=r"run.reset: must be one of \['relaunch', 'warm'\], got 'hot'"):
+        parse(root, run={"reset": "hot"})
+
+
+def test_recovery_is_optional_validated_and_hashed_only_when_enabled(root):
+    plain = parse(root)
+    assert plain.recovery is None and not plain.coupled
+    on = parse(root, recovery={"spec": "specs/recovery/x.yaml"})
+    assert on.recovery == S.RecoveryRef("specs/recovery/x.yaml", True) and on.coupled and on.hash != plain.hash
+    off = parse(root, recovery={"spec": "specs/recovery/x.yaml", "enabled": False})
+    assert off.recovery.enabled is False and not off.coupled and off.hash == plain.hash        # a disabled recovery changes nothing
+    assert parse(root, recovery={"spec": "other.yaml"}).hash != on.hash and parse(root, run={"workers": 3}).hash == plain.hash
+    with pytest.raises(SpecError, match=r"recovery.enabled: expected true/false"):
+        parse(root, recovery={"spec": "x.yaml", "enabled": "yes"})
+    with pytest.raises(SpecError, match=r"recovery"):
+        parse(root, recovery={"enabled": True})

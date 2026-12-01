@@ -24,6 +24,9 @@ AGGREGATE_FNS = ("weighted_average", "latest_only", "average", "conservative")
 DEFAULT_AGGREGATE = "weighted_average"                  # Rosetta's, used when `aggregate` is absent
 
 
+RESET_MODES = ("relaunch", "warm")
+
+
 @dataclass(frozen=True)
 class CkptSpec:
     source: str                                         # the ckpt plugin: local | hf | ...
@@ -63,16 +66,29 @@ class RunnerSpec:
 
 @dataclass(frozen=True)
 class RunSpec:
-    """How the run executes, not what it evaluates (so not in the hash): rollouts in parallel (None: by free GPU memory)."""
+    """How the run executes, not what it evaluates (so not in the hash): rollouts in parallel (None: by free GPU memory),
+    and how a config's sim gets its start: `relaunch` (a sim per scene instance) or `warm` (a sim per worker slot for the configs of a world,
+    the robot is driven to each instance's start after a reset; a miss falls back to a relaunch)."""
     workers: int | None = None
     headless: bool = True
+    reset: str = "relaunch"
+
+
+@dataclass(frozen=True)
+class RecoveryRef:
+    """`recovery: {spec, enabled}`: the recovery spec (specs/recovery/<x>.yaml) coupled to this run: its live recorder wraps the
+    rollouts' policy and its phase-wise recovery works on the failures, on the same worker slots (the recovery component's
+    `attach`). Not coupled when disabled."""
+    spec: str
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
 class SetSpec:
     """An eval set. kind `heldout`: `count` new configs from `pool`, drawn by `sampler` inside the training ranges (or the
     narrower `randomisers`), `min_distance` from the training configs (`realised` is an alias: an instance's values are
-    the realised start). kind `train`: `count` of the training split `source`."""
+    the realised start). kind `sampled`: drawn the same way (`kind: sampled` in the yaml) but a scene the policy may be trained
+    on (a recorder mines it); the yaml default `heldout` is kept unseen. kind `train`: `count` of the training split `source`."""
     name: str
     kind: str
     count: int
@@ -99,12 +115,34 @@ class EvalSpec:
     retries: int = 0
     runner: RunnerSpec = RunnerSpec()
     run: RunSpec = RunSpec()
+    recovery: RecoveryRef | None = None                 # coupled recovery (only an enabled one is hashed: it changes the run)
+
+    @property
+    def coupled(self) -> bool:
+        return self.recovery is not None and self.recovery.enabled
+
+    def pool_ranges(self, name: str) -> list[tuple[int, int]]:
+        """The seed ranges set `name` draws its configs from (a `train` set: the training split's pool)."""
+        s = self.sets[name]
+        if s.kind == "train":
+            return next(p.pool for p in self.train.splits if p.name == s.source).ranges()
+        return s.pool.ranges()
+
+    def leakage(self) -> dict:
+        """What a recorder that must not train on scored scenes needs to know (kept in results.json): per set its kind and pool,
+        and the pools the training spec keeps aside (its splits with `record: false`)."""
+        return {"sets": {n: {"kind": s.kind, "pool": self.pool_ranges(n)} for n, s in self.sets.items()},
+                "aside": [[f"training split {p.name!r} (kept aside)", p.pool.ranges()] for p in self.train.splits if not p.record]}
 
     @property
     def hash(self) -> str:
         """Stable across yaml formatting / key order; changes with any setting except `out` and `run`."""
         d = asdict(self) | {"train": self.train.hash}
         d.pop("out"), d.pop("run")
+        if self.recovery is None or not self.recovery.enabled:       # as before the field existed (an existing out keeps its hash)
+            del d["recovery"]
+        else:
+            d["recovery"] = {"spec": self.recovery.spec}
         if d["runner"]["aggregate"] is None:                # as before the field existed (an existing out keeps its hash)
             del d["runner"]["aggregate"]
         return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
@@ -147,11 +185,22 @@ def _runner(v, at) -> RunnerSpec:
 
 
 def _run(v, at) -> RunSpec:
-    d = _mapping(v, at, optional=("workers", "headless"))
+    d = _mapping(v, at, optional=("workers", "headless", "reset"))
     headless = d.get("headless", True)
     if not isinstance(headless, bool):
         _fail(f"{at}.headless", f"expected true/false, got {headless!r}")
-    return RunSpec(_int(d["workers"], f"{at}.workers", 1) if d.get("workers") is not None else None, headless)
+    reset = _str(d.get("reset", RunSpec.reset), f"{at}.reset")
+    if reset not in RESET_MODES:
+        _fail(f"{at}.reset", f"must be one of {list(RESET_MODES)}, got {reset!r}")
+    return RunSpec(_int(d["workers"], f"{at}.workers", 1) if d.get("workers") is not None else None, headless, reset)
+
+
+def _recovery(v, at) -> RecoveryRef:
+    d = _mapping(v, at, required=("spec",), optional=("enabled",))
+    enabled = d.get("enabled", True)
+    if not isinstance(enabled, bool):
+        _fail(f"{at}.enabled", f"expected true/false, got {enabled!r}")
+    return RecoveryRef(_str(d["spec"], f"{at}.spec"), enabled)
 
 
 def _pool(v, count, at) -> PoolSpec:
@@ -207,10 +256,13 @@ def _set(name, v, train, at) -> SetSpec:
         if count > known[source].target:
             _fail(f"{at}.count", f"{count} > the {known[source].target} configs of training split {source!r}")
         return SetSpec(name, "train", count, _str(d.get("plugin", "train"), f"{at}.plugin"), source)
-    d = _mapping(v, at, required=("count", "pool"), optional=("sampler", "min_distance", "randomisers", "plugin"))
+    d = _mapping(v, at, required=("count", "pool"), optional=("sampler", "min_distance", "randomisers", "plugin", "kind"))
     count = _int(d["count"], f"{at}.count", 1)
+    kind = _str(d.get("kind", "heldout"), f"{at}.kind")
+    if kind not in ("heldout", "sampled"):
+        _fail(f"{at}.kind", f"{kind!r} is not heldout (kept unseen) or sampled (may be mined)")
     md = _min_distance(d["min_distance"], train, f"{at}.min_distance") if "min_distance" in d else None
-    return SetSpec(name, "heldout", count, _str(d.get("plugin", "heldout"), f"{at}.plugin"),
+    return SetSpec(name, kind, count, _str(d.get("plugin", "heldout"), f"{at}.plugin"),
                    sampler=_sampler(d.get("sampler", {}), f"{at}.sampler", train.dims()),
                    pool=_pool(d["pool"], count, f"{at}.pool"), min_distance=md,
                    randomisers=_randomisers(d.get("randomisers", {}), train, f"{at}.randomisers"))
@@ -230,7 +282,7 @@ def _check_pools(train: DatagenSpec, sets, at):
 def parse(raw: Any, source: str = "<spec>", root: Path | None = None) -> EvalSpec:
     """`root` (default cwd) is what the relative `train:` path is relative to."""
     d = _mapping(raw, source, required=("train", "sets", "out"),
-                 optional=("train_manifest", "training", "ckpt", "policy", "rollout", "judge", "rollouts", "retries", "runner", "run"))
+                 optional=("train_manifest", "training", "ckpt", "policy", "rollout", "judge", "rollouts", "retries", "runner", "run", "recovery"))
     train_path = Path(_str(d["train"], f"{source}.train"))
     train = load_train(train_path if train_path.is_absolute() else (root or Path.cwd()) / train_path)
     raw_sets = _mapping(d["sets"], f"{source}.sets", free=True)
@@ -245,7 +297,8 @@ def parse(raw: Any, source: str = "<spec>", root: Path | None = None) -> EvalSpe
         ckpt=_ckpt(d["ckpt"], f"{source}.ckpt") if "ckpt" in d else None,
         judge=_judge(d.get("judge"), f"{source}.judge"),
         rollouts=_int(d.get("rollouts", 1), f"{source}.rollouts", 1), retries=_int(d.get("retries", 0), f"{source}.retries", 0),
-        runner=_runner(d.get("runner", {}), f"{source}.runner"), run=_run(d.get("run", {}), f"{source}.run"), **fields)
+        runner=_runner(d.get("runner", {}), f"{source}.runner"), run=_run(d.get("run", {}), f"{source}.run"),
+        recovery=_recovery(d["recovery"], f"{source}.recovery") if "recovery" in d else None, **fields)
 
 
 def load(path: str | Path, root: Path | None = None) -> EvalSpec:

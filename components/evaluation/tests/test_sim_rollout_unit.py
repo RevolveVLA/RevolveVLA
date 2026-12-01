@@ -16,13 +16,15 @@ from evaluation.core.errors import EvalError
 from evaluation.core.interfaces import EvalItem
 from evaluation.core.registry import REGISTRY
 from evaluation.core.sims import sim_prefix
-from evaluation.core.spec import RunnerSpec
+from evaluation.core.spec import RunnerSpec, RunSpec
 from evaluation.plugins.rollouts import sim as S
 from revolve_common.sim_fake import FakeClient, FakeSession
+from revolve_common.sim_client import WarmResetMissed
 from revolve_common.sim_session import REPO, DomainPool, SimFault
+from revolve_common.warm_reset import MISS_EXIT, ResetTarget
 
 spec = SimpleNamespace(train=SimpleNamespace(task="open_fridge_door", robot="mobile_panda", raw={"task": "open_fridge_door"}),
-                       out="runs/eval/x")
+                       out="runs/eval/x", run=RunSpec())
 smolvla, oracle, expert = (REGISTRY.create("policy", n, spec, {}) for n in ("smolvla", "oracle", "expert"))
 
 
@@ -106,6 +108,47 @@ def test_the_stream_gives_up_when_no_result_comes():
         C.stream(clock, 0, series(), lambda *a: None, timeout_s=0.05, sleep=lambda dt: clock.sleep(dt) or __import__("time").sleep(0.001))
 
 
+def test_the_stream_stops_acting_when_halted_and_asks_before_each_action():
+    clock, sent, polls = Clock(end_s=2.0), [], []
+
+    def halt():
+        polls.append(len(sent))                                              # asked before the action of this loop pass
+        return len(sent) == 5
+    n = C.stream(clock, 0, series(), lambda pos, base: sent.append(pos["arm"][0]), sleep=clock.sleep, halt=halt)
+    assert n == 5 == len(sent) and sent == [0.0, 1.0, 2.0, 3.0, 4.0] and polls[-1] == 5 and polls[0] == 0
+
+
+def test_a_live_wrapper_drives_the_episode_and_gets_its_file(tmp_path):
+    sess = FakeSession(tmp_path / "scene.yaml", "mobile_panda", "open_fridge_door", tmp_path / "sim", "n", 100)
+    sess.start()
+    seen, sent = [], []
+
+    class Live(C.Live):
+        def series(self, s):
+            seen.append("series")
+            return O.ActionSeries(s.joints, {k: v + 100 for k, v in s.positions.items()}, s.base)
+
+        def driver(self, drive):
+            seen.append("driver")
+            return lambda n: {**drive(n), "live": True}
+
+        def finish(self, episode):
+            seen.append(("finish", episode["episode"], (tmp_path / "r" / "episode.json").is_file()))
+    ep = C.play(FakeClient(sess), tmp_path / "r", series(), lambda pos, base: sent.append(pos["arm"][0]), reset=False, live=Live())
+    assert seen == ["series", "driver", ("finish", 0, True)] and ep["live"] is True
+    assert C.play(FakeClient(sess), tmp_path / "r1", series(), lambda *a: None, reset=True)["episode"] == 1      # no wrapper: as before
+
+
+def test_the_driver_is_built_by_its_module_and_needs_the_oracle(monkeypatch, tmp_path):
+    (tmp_path / "live_mod.py").write_text("def make(client, args, instance, rollout):\n    return (client, args, instance, rollout)\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    a = SimpleNamespace(driver="live_mod:make", driver_args='{"k": 1}', instance="/i/scene.yaml", rollout="/r")
+    assert C.load_live(a, "c") == ("c", {"k": 1}, Path("/i/scene.yaml"), Path("/r"))
+    monkeypatch.setattr(C, "run_client", lambda fn, out: None)
+    with pytest.raises(SystemExit):
+        C.main(["--sim-out", "s", "--rollout", "r", "--spec", "{}", "--instance", "i", "--driver", "m:f"])
+
+
 def test_play_resets_only_when_asked_and_writes_the_episode(tmp_path):
     sess = FakeSession(tmp_path / "scene.yaml", "mobile_panda", "open_fridge_door", tmp_path / "sim", "n", 100)
     sess.start()
@@ -180,6 +223,7 @@ class NoDocker:
 class InProcess(S.SimRollout):
     """The sim plugin over FakeSessions; the client container is the client loop in this process."""
     faults, passes, client_rc, client_error = None, staticmethod(lambda n: True), 0, None
+    bagless = staticmethod(lambda n: False)
 
     def __init__(self, params=None, **attrs):
         super().__init__(spec, params or {})
@@ -191,7 +235,7 @@ class InProcess(S.SimRollout):
 
     def session(self, item, sim_out, name, domain, gui):
         s = FakeSession(item.scene, "mobile_panda", "open_fridge_door", sim_out, name, domain, self.record, gui=gui,
-                        passes=self.passes, faults=self.faults)
+                        passes=self.passes, bagless=self.bagless, faults=self.faults)
         self.sessions.append(s)
         return s
 
@@ -233,6 +277,13 @@ def test_a_failed_episode_is_the_evaluators_verdict(item, tmp_path):
     rec = run(InProcess(passes=lambda n: False), item, tmp_path)
     assert (rec["passed"], rec["failed_phase"], rec["reason"], rec["error"]) == (False, "approach", "timeout_s", None)
     assert rec["phases"] == {"approach": "failed", "grasp": "not_reached", "open": "not_reached"}
+
+
+def test_a_passed_episode_without_a_bag_is_a_stack_error_not_a_verdict(item, tmp_path):
+    rec = run(InProcess(bagless=lambda n: True), item, tmp_path)
+    assert rec["passed"] is False and rec["phases"] is None and "without a bag" in rec["error"]
+    failed = run(InProcess(passes=lambda n: False, bagless=lambda n: True), item, tmp_path, "3_r1")
+    assert failed["error"] is None and failed["failed_phase"] == "approach"       # a failed episode needs no bag
 
 
 def test_a_sim_fault_relaunches_the_sim_and_runs_the_episode_again(item, tmp_path, capsys):
@@ -303,8 +354,7 @@ def test_params_validation_and_policy_check():
     r = REGISTRY.create("rollout", "sim", spec, {"record": "no-images", "wall_s": 30, "ready_s": 60})
     assert (r.record, r.wall_s, r.ready_s, r.infra_retries, r.default_workers(oracle)) == ("no-images", 30.0, 60.0, 3, 1)
     r.validate(oracle)
-    with pytest.raises(SpecError, match="policy 'smolvla' is not available on the new simulator.*Rosetta contract"):
-        r.validate(smolvla)
+    r.validate(smolvla)
     assert r.prefix == sim_prefix(spec) and r.prefix.startswith("ev-")
 
 
@@ -336,4 +386,160 @@ def test_the_client_container_command(item, tmp_path):
     r.stopped.set()
     r.run_client(Session(), tmp_path / "r0", [], False, tmp_path / "c.log")
     assert seen["fault"] is None and "--reset" not in seen["command"]            # a stopped run does not relaunch sims
+    r.client_src = (*S.CLIENT_SRC, "/repo/more")                                  # a wrapper of the policy may add what it imports
+    r.run_client(Session(), tmp_path / "r0", [], False, tmp_path / "c.log")
+    assert seen["pythonpath"] == (*S.CLIENT_SRC, "/repo/more")
     assert S.in_container("/elsewhere/x") == "/elsewhere/x" and S.in_container("--bag") == "--bag"
+
+
+# ------------------------------------------------------------------ run.reset: warm
+class WarmInProcess(InProcess):
+    """`run.reset: warm` over FakeSessions; the client in this process takes `--reset-to` as the container's client does."""
+    reaches = staticmethod(lambda target: True)
+
+    def __init__(self, params=None, **attrs):
+        super().__init__(params, **attrs)
+        self.warm = True
+
+    def session(self, item, sim_out, name, domain, gui):
+        s = super().session(item, sim_out, name, domain, gui)
+        s.reaches = self.reaches
+        return s
+
+    def run_client(self, session, rollout, args, reset, log):
+        self.client_calls.append((args, reset))
+        target = ResetTarget.from_json(args[args.index("--reset-to") + 1]) if "--reset-to" in args else None
+        try:
+            C.play(session.connect(), rollout, series(), lambda *a: None, reset, target=target)
+        except WarmResetMissed:
+            return MISS_EXIT
+        return 0
+
+
+def instance(tmp_path, name, base, fridge_x=1.0):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "scene.yaml").write_text(f"name: kitchen\nassets: [a]\nmodels:\n  fridge: {{model: fridge, pose: [{fridge_x}, 0, 0, 0]}}\n"
+                                  f"robot_start: {{base: {base}, arm: folded}}\n")
+    return EvalItem(Config("heldout", int(name)), d / "scene.yaml", ({"passed": True, "bag": "/b/0"},))
+
+
+@pytest.fixture
+def worlds(tmp_path):
+    return instance(tmp_path, "1", "[0, 0, 0]"), instance(tmp_path, "2", "[0.2, -0.1, 0.3]"), \
+        instance(tmp_path, "3", "[0, 0, 0]", fridge_x=2.0)
+
+
+def test_warm_a_slot_keeps_one_sim_per_world_resets_to_the_other_start_and_drops_it_for_another_world(worlds, tmp_path):
+    a, b, c = worlds
+    r = WarmInProcess()
+    ra0, ra1 = run(r, a, tmp_path, "1_r0"), run(r, a, tmp_path, "1_r1")
+    rb, rc = run(r, b, tmp_path, "2_r0"), run(r, c, tmp_path, "3_r0")
+    ab, other = r.sessions
+    assert len(r.sessions) == 2 and ab.launches == 1 and ab.out == (tmp_path / "set" / "1_sim").resolve() and rb["passed"]
+    assert [x[1] for x in r.client_calls] == [False, True, True, False]             # the sim ran before: reset (b: the warm reset replaces it)
+    assert ["--reset-to" in x[0] for x in r.client_calls] == [False, False, True, False]
+    target = ResetTarget.from_json(r.client_calls[2][0][r.client_calls[2][0].index("--reset-to") + 1])
+    assert target.base == (0.2, -0.1, 0.3) and target.arm_controller == "panda_arm_controller" and len(target.arm) == 7
+    assert target.arm == (0.0, -1.10, 0.0, -2.95, 0.0, 1.85, 0.785) and ab.warm_targets == [target]
+    assert ra0["reset"] == ra1["reset"] == rc["reset"] == {"mode": "warm", "report": None}
+    assert rb["reset"]["mode"] == "warm" and rb["reset"]["report"]["ok"] and "fallback" not in rb["reset"]
+    assert rb["episode"] == 2 and rb["resets"] == 2 and json.loads((tmp_path / "set" / "2_r0" / "rollout.json").read_text()) == rb
+    r.release(a)
+    r.release(b)
+    assert ab.closed == 1 and other.closed == 0 and len(r.scenes) == 1              # c's world replaced the slot's sim; release keeps it
+    r.release(c)
+    assert other.closed == 0
+    r.idle()                                                                        # the slot has no rollout left
+    assert other.closed == 1 and not r.scenes and r.pool._leased == {}
+
+
+def test_warm_miss_runs_the_config_on_a_sim_of_its_own_and_records_the_report(worlds, tmp_path, capsys):
+    a, b, _ = worlds
+    r = WarmInProcess(reaches=lambda target: False)
+    run(r, a, tmp_path, "1_r0")
+    rb = run(r, b, tmp_path, "2_r0")
+    shared, own = r.sessions
+    assert rb["passed"] and rb["reset"]["mode"] == "relaunch" and rb["reset"]["report"] is None
+    assert rb["reset"]["fallback"]["ok"] is False and "missed" in rb["reset"]["fallback"]["reason"]
+    assert own.scene == str(b.scene) and own.launches == 1 and own.out == (tmp_path / "set" / "2_sim").resolve()
+    assert [("--reset-to" in x[0], x[1]) for x in r.client_calls] == [(False, False), (True, True), (False, False)]
+    assert "warm reset of" in capsys.readouterr().err
+    run(r, b, tmp_path, "2_r1")                                                     # later rollouts of b: its own sim
+    assert len(r.sessions) == 2 and r.client_calls[-1][1] is True and "--reset-to" not in r.client_calls[-1][0]
+    r.release(b)
+    assert own.closed == 1 and shared.closed == 0
+    r.idle()
+    assert shared.closed == 1 and not r.scenes
+
+
+def test_warm_without_a_reset_target_is_a_sim_of_its_own(worlds, tmp_path):
+    a, b, _ = worlds
+    r = WarmInProcess()
+    r.target = lambda item: None
+    ra, rb = run(r, a, tmp_path, "1_r0"), run(r, b, tmp_path, "2_r0")
+    assert len(r.sessions) == 2 and all("--reset-to" not in c[0] for c in r.client_calls)
+    assert ra["reset"] == rb["reset"] == {"mode": "relaunch", "report": None}
+
+
+def test_relaunch_keeps_one_sim_per_config_and_adds_nothing_to_the_record(worlds, tmp_path):
+    a, b, _ = worlds
+    r = InProcess()
+    ra, rb = run(r, a, tmp_path, "1_r0"), run(r, b, tmp_path, "2_r0")
+    assert len(r.sessions) == 2 and "reset" not in ra and "reset" not in rb
+    assert all("--reset-to" not in c[0] for c in r.client_calls)
+    r.release(a)
+    assert r.sessions[0].closed == 1 and len(r.scenes) == 1
+
+
+def test_a_missing_warm_report_is_still_a_fallback(worlds, tmp_path):
+    a, b, _ = worlds
+    r = WarmInProcess()
+    r.run_client = lambda session, rollout, args, reset, log: MISS_EXIT if "--reset-to" in args else \
+        WarmInProcess.run_client(r, session, rollout, args, reset, log)
+    run(r, a, tmp_path, "1_r0")
+    rb = run(r, b, tmp_path, "2_r0")
+    assert rb["reset"]["fallback"] == {"ok": False, "reason": "warm reset missed (no report)"}
+
+
+def test_a_walk_with_workers_keeps_a_sim_per_slot_and_closes_them_all(worlds, tmp_path):
+    from evaluation.core.interfaces import Built, Verdict
+    from evaluation.core.walk import RetryPolicy, Walk
+
+    class Judge:
+        def score(self, record, rollout_dir, task):
+            return Verdict(record["passed"])
+    r = WarmInProcess()
+    walk = Walk(r, oracle, Judge(), RetryPolicy(0), RunnerSpec(), None, None, tmp_path, 3, False, lambda m: None)
+    got = {}
+    walk.run("set", Built(list(worlds)), 2, {}, got.__setitem__)
+    assert sorted(got) == ["1_r0", "1_r1", "2_r0", "2_r1", "3_r0", "3_r1"] and all(e["passed"] for e in got.values())
+    assert 2 <= len(r.sessions) <= 3 and all(s.launches == 1 and s.closed == 1 for s in r.sessions) and not r.scenes
+    assert {e["tries"][0]["record"]["reset"]["mode"] for e in got.values()} == {"warm"}
+
+
+def test_two_slots_run_two_configs_of_one_world_on_two_sims_each_warm_resetting_between_its_configs(worlds, tmp_path):
+    import threading
+    from evaluation.core.interfaces import Built, Verdict
+    from evaluation.core.walk import RetryPolicy, Walk
+
+    class Judge:
+        def score(self, record, rollout_dir, task):
+            return Verdict(record["passed"])
+
+    class Meeting(WarmInProcess):
+        meet = threading.Barrier(2, timeout=10)
+
+        def run_client(self, session, rollout, args, reset, log):
+            if rollout.name in ("1_r0", "2_r0"):
+                self.meet.wait()                                                     # both slots hold a config at the same time
+            return super().run_client(session, rollout, args, reset, log)
+    a, b, _ = worlds
+    d = instance(tmp_path, "4", "[0.1, 0.1, 0.0]")
+    r = Meeting()
+    walk = Walk(r, oracle, Judge(), RetryPolicy(0), RunnerSpec(), None, None, tmp_path, 2, False, lambda m: None)
+    got = {}
+    walk.run("set", Built([a, b, d]), 1, {}, got.__setitem__)
+    assert sorted(got) == ["1_r0", "2_r0", "4_r0"] and all(e["passed"] for e in got.values())
+    assert len(r.sessions) == 2 and all(s.launches == 1 and s.closed == 1 for s in r.sessions)    # a sim per slot, not one per world
+    assert sum("--reset-to" in c[0] for c in r.client_calls) == 1 and not r.scenes                 # d: the free slot's warm reset

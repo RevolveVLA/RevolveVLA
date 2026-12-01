@@ -75,6 +75,13 @@ def test_all_runs_the_stages_and_resumes(tmp_path, capsys):
     assert evaluate(tmp_path) == 0 and len(calls(tmp_path)) == 10                 # resume: nothing re-run
 
 
+def test_results_keep_the_sets_kinds_and_pools_and_the_pools_kept_aside(tmp_path):
+    assert evaluate(tmp_path) == 0
+    leakage = json.loads((tmp_path / "run" / "results.json").read_text())["leakage"]
+    assert leakage["sets"]["heldout"]["kind"] == "heldout" and leakage["sets"]["heldout"]["pool"][0][0] == 100
+    assert all(lo <= hi for s in leakage["sets"].values() for lo, hi in s["pool"]) and isinstance(leakage["aside"], list)
+
+
 def test_a_killed_run_resumes_where_it_stopped(tmp_path, monkeypatch):
     import fake_eval
     n = []
@@ -190,3 +197,16 @@ def test_stop_jobs_removes_the_runs_containers_through_common(tmp_path, monkeypa
     cli.stop_jobs(spec)
     assert seen == [sim_prefix(spec)] and sim_prefix(spec).startswith("ev-") and "removed 2 container(s)" in capsys.readouterr().err
     assert "datagen.containers" not in sys.modules
+
+
+def test_a_recover_stage_needs_an_enabled_recovery_and_a_disabled_one_changes_nothing(tmp_path, capsys):
+    assert evaluate(tmp_path, "recover") == 2 and "no enabled `recovery:`" in capsys.readouterr().err
+    off = SPEC | {"recovery": {"spec": "specs/recovery/none.yaml", "enabled": False}}
+    assert evaluate(tmp_path, "recover", spec=off) == 2
+    assert evaluate(tmp_path, spec=off) == 0 and (tmp_path / "run" / "report.md").is_file()      # never loaded: not enabled
+    assert "recovery" not in capsys.readouterr().out
+
+
+def test_dry_run_names_the_coupled_recovery_without_loading_it(tmp_path, capsys):
+    assert evaluate(tmp_path, "--dry-run", spec=SPEC | {"recovery": {"spec": "specs/recovery/none.yaml"}}) == 0
+    assert "[dry-run] recovery: specs/recovery/none.yaml on the same worker slots (stage recover)" in capsys.readouterr().out

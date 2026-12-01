@@ -48,7 +48,13 @@ def test_a_move_streams_a_smooth_reference_to_the_goal_and_then_holds_it(io):
     io.end_episode()
     q = np.array([m.points[0].positions for m in published(io, ARM)])
     assert q[-1] == pytest.approx([0.5, 0.1], abs=1e-6)
-    assert np.all(np.diff(q[:, 0]) >= -1e-9) and np.abs(np.diff(q, axis=0)).max() < 0.05       # toward it, no jumps
+    # The stream ticks on its own grid and publishes the reference LEAD_S ahead, so the first point of a move is already
+    # a lead plus up to a tick into the path. That is the largest step the stream can take, so the bound comes from the
+    # path and the constants, not a round number (a real jump, straight to the goal, is 0.3: 5x this).
+    step_s = stream.LEAD_S + 1.0 / motion.RATE_HZ + 0.01                 # the tick, the loop's 2 ms sleep, a slow host
+    path = stream.min_jerk(Q0, [0.5, 0.1], 0.4)
+    bound = float(np.abs(path.at(step_s) - path.at(0.0)).max())
+    assert np.all(np.diff(q[:, 0]) >= -1e-9) and np.abs(np.diff(q, axis=0)).max() <= bound     # toward it, no jumps
 
 
 def test_twist_is_streamed_and_the_last_twist_of_an_ended_stream_is_zero(io):

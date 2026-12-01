@@ -218,7 +218,13 @@ def test_a_killed_run_resumes_from_the_committed_jobs(tmp_path, run):
     assert len(json.loads((Path(spec.out) / "manifest.json").read_text())["episodes"]) == 2          # the manifest is written on a kill too
     F.CALLS.clear()
     assert P.Pipeline(spec, arm, cli.build_plugins(spec, P.STAGES), Path(spec.out), log=lambda m: None).run()
-    assert [c[0] for c in F.CALLS].count("drive") == 2 and len(json.loads((Path(spec.out) / "manifest.json").read_text())["episodes"]) == 4
+    # `pool.ordered` submits every job up front, so the worker runs ahead of the commit loop: by the time job 3's kill
+    # reaches it, job 4 has either finished (its episodes are on disk, uncommitted) or been cancelled. So the resume
+    # drives job 4 again, or finds it finished and only records it. What is guaranteed is that nothing is lost.
+    assert [c[0] for c in F.CALLS].count("drive") in (1, 2)
+    assert len(json.loads((Path(spec.out) / "manifest.json").read_text())["episodes"]) == 4
+    resumed = json.loads((Path(spec.out) / "state.json").read_text())["jobs"]
+    assert len(resumed) == 4 and all(j["status"] == "done" for j in resumed.values())
 
 
 def test_the_generator_plans_each_job_on_the_host_first_and_a_failed_plan_is_a_job_error(tmp_path, run, capsys):

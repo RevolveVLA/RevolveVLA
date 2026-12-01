@@ -22,6 +22,10 @@ class EpisodeOver(Exception):
     """The evaluator ended the episode (its result is out): nothing left to command."""
 
 
+class Stopped(Exception):
+    """The caller asked the expert to stop (a live recorder handing control back): halt cleanly where it is."""
+
+
 class RobotIO:
     def __init__(self, client, robot: str, world: str, case: dict, joint_topic: tuple):
         """`case`: {arm_controller, arm_joints, hand_controller, hand_joint}; `joint_topic` = (model, joint) of the door /
@@ -37,6 +41,8 @@ class RobotIO:
         self._pose, self._joints, self.articulation = None, {}, None
         self._twist, self._ref, self._thread, self._stop = (0.0, 0.0, 0.0), {}, None, threading.Event()   # the stream's state
         self._stream_error = None
+        self.arm_trace, self._trace_until = [], 0.0      # (sim time, arm joints) while `record_arm` runs
+        self.stop = lambda: False                  # polled with the episode's result: True -> Stopped
         self._seen = set(client.results)           # results already there: the episode being driven is a new one
         model, joint = joint_topic
         self.node.create_subscription(TFMessage, f"/model/{robot}/pose", self._on_pose, 50)
@@ -59,6 +65,8 @@ class RobotIO:
     def _on_joints(self, m) -> None:
         with self._lock:
             self._joints = dict(zip(m.name, m.position))
+            if (t := self.client.now()) <= self._trace_until:
+                self.arm_trace.append((t, [self._joints[j] for j in self.case["arm_joints"] if j in self._joints]))
 
     def _on_articulation(self, joint, m) -> None:
         if joint in m.name:
@@ -89,11 +97,18 @@ class RobotIO:
             self._thread = None
             self._publish_twist((0.0, 0.0, 0.0))
 
+    def record_arm(self, window_s: float) -> None:
+        """Keep the arm's joint states of the next `window_s` sim seconds in `arm_trace` (a new trace)."""
+        with self._lock:
+            self.arm_trace, self._trace_until = [], self.client.now() + window_s
+
     def check(self) -> None:
-        """EpisodeOver once the evaluator published the result of the episode being driven; RuntimeError when the stream
-        thread died (the episode would run on with no action)."""
+        """EpisodeOver once the evaluator published the result of the episode being driven; Stopped when `stop()` says so;
+        RuntimeError when the stream thread died (the episode would run on with no action)."""
         if set(self.client.results) - self._seen:
             raise EpisodeOver()
+        if self.stop():
+            raise Stopped()
         if self._thread is not None and not self._thread.is_alive() and not self._stop.is_set():
             raise RuntimeError(f"the action stream stopped: {self._stream_error or 'its thread ended'}")
 
@@ -194,7 +209,7 @@ class RobotIO:
             for _ in range(5):
                 self.twist((0.0, 0.0, 0.0))
                 self.wait(1.0 / motion.RATE_HZ)
-        except EpisodeOver:
+        except (EpisodeOver, Stopped):
             self.twist((0.0, 0.0, 0.0))
             raise
 

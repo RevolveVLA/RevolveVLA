@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from revolve_common.sim_session import NO_BAG, SimFault, has_bag
+
 from .errors import DatagenError
 from .interfaces import EpisodeClient, Generator, Result
 from .spec import EpisodeSpec
@@ -48,10 +50,11 @@ def add_faults(scene_dir: Path, faults: list[str]) -> None:
         write(scene_dir, {**log, "faults": [*log["faults"], *faults]})
 
 
-def bag_closed(scene_dir: Path, n: int) -> bool:
-    """Episode n's bag was closed: rosbag2 writes `metadata.yaml` last. A passed result next to an unclosed bag (or no
-    bag) is not an episode anyone can convert."""
-    return (Path(scene_dir) / f"episode_{n}_bag" / "metadata.yaml").is_file()
+def bag_closed(bag: Path | str | None) -> bool:
+    """That bag was closed: rosbag2 writes `metadata.yaml` last. A passed result next to an unclosed bag (or no bag) is
+    not an episode anyone can convert. The bag is the one the result names, which is the sim's `--out` and only equals
+    the scene dir on a datagen run; a recovery job's sim writes into the job's own out."""
+    return bool(bag) and (Path(bag) / "metadata.yaml").is_file()
 
 
 def accepted(log: Mapping) -> int:
@@ -81,9 +84,11 @@ def clean_partial(scene_dir: Path) -> None:
 
 
 def run_episodes(client: EpisodeClient, generator: Generator, task: str, robot: str, instance: Path, seed: int,
-                 episodes: EpisodeSpec, clock=time.monotonic) -> dict:
+                 episodes: EpisodeSpec, clock=time.monotonic, *, reset_first: bool = False,
+                 extra: Mapping[str, Any] | None = None) -> dict:
     """The client loop of DATAGEN-v2.md 4.4 on a freshly launched sim of `instance`: ready, then tries (the first needs
-    no reset, later ones reset the sim) until the scene is `finished`. -> the log."""
+    no reset, later ones reset the sim; `reset_first`: a sim that already ran, the first one resets too) until the scene
+    is `finished`. `extra`: keys added to every try of the log. -> the log."""
     scene_dir = Path(instance).parent
     clean_partial(scene_dir)
     log = {**read(scene_dir), "seed": seed}
@@ -91,7 +96,7 @@ def run_episodes(client: EpisodeClient, generator: Generator, task: str, robot: 
         return log
     client.wait_ready()
     generator.prepare(client, instance, task, robot)
-    first = True
+    first = not reset_first
     while not finished(log, episodes):
         if not first:
             client.reset()
@@ -100,10 +105,17 @@ def run_episodes(client: EpisodeClient, generator: Generator, task: str, robot: 
         notes = generator.drive(client, instance, task, robot)
         client.wait_result(n)
         result = client.wait_files(n)
-        passed = bool(result["passed"]) and bag_closed(scene_dir, n)      # a passed try without a closed bag is retried
-        reason = result.get("reason") if passed == bool(result["passed"]) else f"episode_{n}_bag has no metadata.yaml"
-        log["tries"].append({"attempt": len(log["tries"]), "episode": n, "passed": passed,
-                             "reason": reason, "wall_s": round(clock() - t0, 1),
-                             "expert": notes["expert"], "notes": notes.get("notes", "")})
+        # Two ways a passed episode can be unusable, each with its own answer. No bag at all means the recorder answered
+        # nothing, so the sim itself is broken and the host relaunches it.
+        if result["passed"] and not has_bag(result):
+            raise SimFault(NO_BAG, f"episode {n} passed without a bag ({result.get('bag')})")
+        # A bag that is there but was never closed spoils only this try, so the sim stays and the episode is retried.
+        unclosed = bool(result["passed"]) and not bag_closed(result["bag"])
+        log["tries"].append({"attempt": len(log["tries"]), "episode": n,
+                             "passed": bool(result["passed"]) and not unclosed,
+                             "reason": f"{Path(result['bag']).name} has no metadata.yaml" if unclosed
+                                       else result.get("reason"),
+                             "wall_s": round(clock() - t0, 1),
+                             "expert": notes["expert"], "notes": notes.get("notes", ""), **(extra or {})})
         write(scene_dir, log)
     return log

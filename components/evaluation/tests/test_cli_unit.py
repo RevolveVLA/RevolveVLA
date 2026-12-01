@@ -77,6 +77,13 @@ def test_all_runs_the_stages_and_resumes(tmp_path, capsys):
     assert evaluate(tmp_path) == 0 and len(calls(tmp_path)) == 10                 # resume: nothing re-run
 
 
+def test_results_keep_the_sets_kinds_and_pools_and_the_pools_kept_aside(tmp_path):
+    assert evaluate(tmp_path) == 0
+    leakage = json.loads((tmp_path / "run" / "results.json").read_text())["leakage"]
+    assert leakage["sets"]["heldout"]["kind"] == "heldout" and leakage["sets"]["heldout"]["pool"][0][0] == 100
+    assert all(lo <= hi for s in leakage["sets"].values() for lo, hi in s["pool"]) and isinstance(leakage["aside"], list)
+
+
 def test_a_killed_run_resumes_where_it_stopped(tmp_path, monkeypatch):
     import fake_eval
     n = []
@@ -152,6 +159,10 @@ def test_revolve_evaluate_dry_run_on_the_repo_spec():
                        capture_output=True, text=True, cwd=REPO)
     assert r.returncode == 0, r.stderr
     assert "[dry-run] set heldout" in r.stdout and "[dry-run] ckpt: local" in r.stdout
+    coupled = subprocess.run([sys.executable, str(REPO / "revolve"), "evaluate", "specs/eval/fridge_recovery.yaml",
+                              "sample", "--dry-run"], capture_output=True, text=True, cwd=REPO)
+    assert coupled.returncode == 0, coupled.stderr          # the coupling is built here, so the spec must load
+    assert "[dry-run] recovery: specs/recovery/fridge_coupled.yaml on the same worker slots (stage recover)" in coupled.stdout
     bad = subprocess.run([sys.executable, str(REPO / "revolve"), "evaluate", "--dry-run", "/dev/stdin"],
                          input=yaml.safe_dump({"train": "specs/datagen/fridge_panda_v2.yaml", "out": "x", "sets": {}, "typo": 1}),
                          capture_output=True, text=True, cwd=REPO)
@@ -207,3 +218,18 @@ def test_the_sim_prefix_names_the_resolved_out(tmp_path):
     assert prefix(a) == prefix(a)
     assert prefix(b, SPEC | {"out": str(b / "run")}) == prefix(b)    # the same out, written absolute
     assert all(re.fullmatch(r"ev-[0-9a-f]{6}", prefix(r)) for r in (a, b))
+
+
+def test_a_recover_stage_needs_an_enabled_recovery_and_a_disabled_one_changes_nothing(tmp_path, capsys):
+    assert evaluate(tmp_path, "recover") == 2 and "no enabled `recovery:`" in capsys.readouterr().err
+    off = SPEC | {"recovery": {"spec": "specs/recovery/none.yaml", "enabled": False}}
+    assert evaluate(tmp_path, "recover", spec=off) == 2
+    assert evaluate(tmp_path, spec=off) == 0 and (tmp_path / "run" / "report.md").is_file()      # never loaded: not enabled
+    assert "recovery" not in capsys.readouterr().out
+
+
+def test_dry_run_couples_the_recovery_so_a_spec_it_cannot_read_is_refused_there(tmp_path, capsys):
+    """--dry-run builds the plugins the run builds, so a coupled `recovery:` is loaded and a bad path is refused here,
+    before the run's first step (the plan line itself is covered against the repo's specs below)."""
+    assert evaluate(tmp_path, "--dry-run", spec=SPEC | {"recovery": {"spec": "specs/recovery/none.yaml"}}) == 2
+    assert "specs/recovery/none.yaml" in capsys.readouterr().err

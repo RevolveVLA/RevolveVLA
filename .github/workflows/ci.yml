@@ -26,7 +26,6 @@ jobs:
   # Each component runs in its own job so they run in parallel; the venv comes from the uv cache.
   # Left out on purpose:
   #   manager and tests/integration: they fail on main today and need the images.
-  #   recovery: out of scope for this wave.
   #   every `gpu` test, dataset's real conversions (the image), the simulator tests that start a container.
   #   training: test_training.py (Docker and GPU).
   # -rs prints the reason of every skipped test (for example the ones that need assets/).
@@ -45,6 +44,10 @@ jobs:
             run: ./revolve test dataset -- -k unit -rs
           - name: evaluation
             run: ./revolve test evaluation -- -rs
+          - name: recovery
+            # The evaluation imports recovery.core.coupling for any spec with an enabled `recovery:`, so a break here
+            # breaks the evaluation too.
+            run: ./revolve test recovery -- -rs
           - name: training
             run: >-
               ./revolve test training --

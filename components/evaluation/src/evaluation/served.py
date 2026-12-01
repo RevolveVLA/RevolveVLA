@@ -4,7 +4,8 @@ as the oracle's are (the no-blend sync runner: a chunk is asked for when the pre
 been sent, the sim keeps running during the inference; the first action of a chunk is the first one sent).
 
 `--serve` = {"url", "prompt", "robot", "actions_per_chunk", "image_size"}. The episode loop is the rollout client's `episode`, as the
-oracle's and the expert's."""
+oracle's and the expert's, so a `Live` wrapper (a live recorder) halts it exactly as it halts the oracle: `halt()` is polled
+before every inference and every action."""
 from __future__ import annotations
 
 import time
@@ -83,10 +84,10 @@ class Observer:
             sleep(0.05)
 
 
-def run_chunks(client, n: int, observer: Observer, policy, prompt: str, per_chunk: int, publish,
+def run_chunks(client, n: int, observer: Observer, policy, prompt: str, per_chunk: int, publish, halt=None,
                timeout_s: float = RESULT_TIMEOUT_S + 60.0, sleep=time.sleep, wall=time.monotonic) -> dict:
     """Ask the policy for a chunk, send its first `per_chunk` actions at ACTION_HZ on sim time (the latest due tick, none twice;
-    the ticks the inference took are skipped), repeat until the result of episode n is out. -> {steps, chunks,
+    the ticks the inference took are skipped), repeat until the result of episode n is out or `halt()`. -> {steps, chunks,
     inference_s: [per chunk]}."""
     c = observer.contract
     t0, nxt, end = client.now(), 0, wall() + timeout_s
@@ -98,10 +99,10 @@ def run_chunks(client, n: int, observer: Observer, policy, prompt: str, per_chun
     def over() -> bool:
         if wall() > end:
             raise SimFault(RESULT_TIMEOUT, f"no result for episode {n} after {timeout_s:.0f} s")
-        return client.has_result(n)
+        return client.has_result(n) or bool(halt and halt())
 
     def tick_or_over() -> bool:
-        """Wait for the tick `nxt`: True when the episode is over first."""
+        """Wait for the tick `nxt`: True when the episode is over (or halted) first."""
         while not over():
             if due() >= nxt:
                 return False
@@ -131,8 +132,9 @@ def summary(stats: dict) -> dict:
                           "hz": 1.0 / float(np.mean(t)) if t and np.mean(t) > 0 else None}}
 
 
-def play_served(client, rollout_dir, serve: dict, reset: bool, ready_s: float, lead_s: float, make_streamer=None) -> dict:
-    """One episode of the served policy (the rollout client's `episode`) -> what `episode.json` holds."""
+def play_served(client, rollout_dir, serve: dict, reset: bool, ready_s: float, target, live, lead_s: float,
+                make_streamer=None) -> dict:
+    """One episode of the served policy (the rollout client's `episode` with `live` around it) -> what `episode.json` holds."""
     from .rollout_client import RosStreamer, episode
     c = load_contract(serve["robot"])
     series = ActionSeries(c.joints, {}, np.zeros((0, 3)))
@@ -147,5 +149,5 @@ def play_served(client, rollout_dir, serve: dict, reset: bool, ready_s: float, l
 
     return episode(client, rollout_dir, reset, ready_s,
                    lambda n: summary(run_chunks(client, n, observer, policy, serve["prompt"], int(serve["actions_per_chunk"]),
-                                                streamer)),
-                   prepare)
+                                                streamer, halt=live.halt)),
+                   prepare, target, live)

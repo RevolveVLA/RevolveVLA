@@ -58,11 +58,34 @@ Each row of `seeds` has `seed`, `rollout` (the try's folder name), `first_try_pa
 policy was answered on the last try, as its `episode.json` has them; null for a policy that measured none). A run that is
 interrupted or runs one `--set` still writes the whole file, so check `complete`.
 
-## Run
+## Spec (`specs/eval/*.yaml`)
+Required: `train` (the training datagen spec), `out` (inside runs/), `sets` (`heldout: {count, sampler, pool, min_distance}`,
+`train: {from: train, count}`). Optional: `training` (`datagen`, default: reads the training run's `state.json` + `manifest.json`),
+`policy` (`oracle` replays a training bag's actions, `expert` runs the training spec's generator closed loop, `smolvla` serves a
+checkpoint, reading its cameras and its state and action layout from the robot's `contract.yaml`), `ckpt` (`local` path or `hf` repo[@revision][/subfolder]),
+`judge: {criterion: c0}`, `rollout` (`sim`, or `fake` for tests; params `record`, `wall_s`, `ready_s`, `infra_retries`, `lead_s`),
+`rollouts` per config, `retries` (new episode from the start), `runner` (policy runner chunking), `run: {workers, headless, reset}` (`reset: relaunch` = a sim per config, the default; `warm` = a sim per worker slot for the configs of a world (up to `workers` sims per world), the
+robot is driven to each config's `robot_start` after the reset, a miss falls back to a sim of its own; the record's `reset` says which),
+`recovery: {spec: specs/recovery/<x>.yaml, enabled: true}` (couples the recovery component, below).
+Plugins live under `src/evaluation/plugins/<kinds>/`.
 
+## Coupled recovery (`recovery:`)
+With an enabled `recovery:` the recovery component's spec runs inside the evaluation (default: absent, nothing changes). Its `live`
+recorder (DAgger) wraps the policy of the rollouts (the sets `from.sets` of that spec, default the ones that are not held-out; the
+leakage guard applies) and its `phases` (phase-wise recovery of the failed tries) become jobs that the evaluation's worker slots run
+once no rollout is pending: as a config's rollouts are committed their failures are scanned and the quota picks the jobs, so
+rollouts and jobs never run on more than `run.workers` sims together (a slot's rollout sim is closed when it moves to jobs). The
+recovery spec may have both `phases` and `live`; `run` (workers, reset, headless) is this spec's. Output in `<out>/recovery/` (state,
+manifest, report.md; the takeover sidecars sit next to the episode results) and a `## Recovery` section in report.md that shows the
+policy-alone successes apart from the takeovers'. Stage `recover` takes what the rollouts left (committed rollouts not scanned yet,
+unfinished jobs) and judges it: exit 1 when the recovery's check fails. Example: `specs/eval/fridge_recovery.yaml`.
+
+## Run
 ```
+./revolve evaluate <spec.yaml> [sample|check|rollout|recover|report|all] [--set S] [--workers N] [--gui|--headless] [--dry-run]
+
 ./revolve evaluate specs/eval/smoke_v2.yaml sample              # draw the scene instances of every set
-./revolve evaluate specs/eval/smoke_v2.yaml all --set train     # every stage (sample, check, rollout, report), train set
+./revolve evaluate specs/eval/smoke_v2.yaml all --set train     # every stage of this spec, train set
 ./revolve evaluate specs/eval/smoke_v2.yaml all --dry-run       # print the plan; nothing is built or written
 ./revolve evaluate specs/eval/smoke_v2.yaml rollout --set train --workers 2 --headless   # flags over run:
 ./revolve evaluate specs/eval/fridge_panda_v2.yaml all --set heldout   # a trained checkpoint (runs/ckpts/fridge_panda_v2)
@@ -78,7 +101,7 @@ config, so it needs `--workers 1` on one GPU (the spec's default) and the policy
 
 A re-run of the same command resumes from `<out>/results.json`. A changed spec refuses an existing `out`, and so does
 a checkpoint with new contents at the same path. `--dry-run` creates the run's plugins, so it refuses an unknown
-plugin, bad plugin params and a policy the rollout cannot run. It does not build the sets, so it cannot tell whether the
+plugin, bad plugin params and a recovery spec it cannot load. It does not build the sets, so it cannot tell whether the
 policy can run each config; the real run checks that for every config before its first rollout. The expert plans each
 config once, before its first rollout.
 
@@ -103,7 +126,7 @@ measured inference rate, checks `summary.json`, and checks that the policy servi
 ## Files
 
 - `src/evaluation/cli.py`: the command line and which plugins each stage creates.
-- `src/evaluation/core/pipeline.py`: the four stages and the resume rules.
+- `src/evaluation/core/pipeline.py`: the stages and the resume rules.
 - `src/evaluation/plugins/`: the sets, training sources, policies, checkpoint sources, rollouts and judges, one folder
   per kind.
 - `src/evaluation/rollout_client.py`: what runs in the client container beside the sim for each episode.

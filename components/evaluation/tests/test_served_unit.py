@@ -136,10 +136,11 @@ class Policy:
         return np.array([[0.01 * k, 0, 0, k + i * 0.01, *[-0.5] * 3, 0, 0, 0, 0.01] for i in range(self.size)])
 
 
-def loop(clock, policy, per_chunk=20, **kw):
-    sent = []
+def loop(clock, policy, per_chunk=20, halt=None, sent=None, **kw):
+    sent = [] if sent is None else sent
     stats = S.run_chunks(clock, 0, fed(), policy, "open the fridge door", per_chunk,
-                         lambda pos, twist: sent.append((pos["panda_arm_controller"][0], twist[0])), sleep=clock.sleep, **kw)
+                         lambda pos, twist: sent.append((pos["panda_arm_controller"][0], twist[0])), halt=halt,
+                         sleep=clock.sleep, **kw)
     return stats, sent
 
 
@@ -154,6 +155,27 @@ def test_a_chunk_executes_its_first_n_actions_then_the_next_chunk_is_asked_for()
     # 0.2 s of inference per chunk, in which no action is sent: 30 Hz ticks are skipped, none sent twice
     assert 3.0 * 30 - 6 * stats["chunks"] - 10 <= stats["steps"] <= 3.0 * 30 - 6 * (stats["chunks"] - 1)
     assert len(stats["inference_s"]) == stats["chunks"] and max(stats["inference_s"]) < 0.5       # wall time of the fake call
+
+
+def test_the_loop_stops_when_halted_before_an_inference_and_before_each_action():
+    clock, sent = Clock(end_s=3.0), []
+    policy = Policy(clock)
+    stats, _ = loop(clock, policy, halt=lambda: len(sent) >= 5, sent=sent)
+    assert stats["steps"] == len(sent) == 5 and len(policy.calls) == 1                            # 1 chunk, 5 of its actions
+    stats, sent = loop(Clock(end_s=3.0), Policy(clock), halt=lambda: True)
+    assert stats["steps"] == 0 and stats["chunks"] == 0
+
+
+def test_the_drive_can_be_entered_again_after_a_halt_with_a_fresh_chunk():
+    clock, sent, halted = Clock(end_s=3.0), [], [False]
+    policy = Policy(clock)
+    first, _ = loop(clock, policy, halt=lambda: halted[0] or len(sent) >= 5, sent=sent)
+    assert first["steps"] == 5 and len(policy.calls) == 1 and [int(p) for p, _ in sent] == [1] * 5
+    sent.clear()
+    second, _ = loop(clock, policy, sent=sent)                       # the hand-back: the same policy, the same clock, no halt
+    assert len(policy.calls) == 1 + second["chunks"] and second["chunks"] >= 2
+    assert [int(p) for p, _ in sent[:20]] == [2] * 20                # a new chunk from a new observation: nothing of the old one
+    assert sent[0][0] == pytest.approx(2.0)                          # its first action (not the 6th of the first chunk)
 
 
 def test_a_non_finite_chunk_raises_and_a_missing_result_times_out():
@@ -177,10 +199,10 @@ def test_the_inference_rate_is_in_the_episode_file():
     assert S.summary({"steps": 0, "chunks": 0, "inference_s": []})["inference"]["hz"] is None
 
 
-def test_play_served_runs_the_episode_loop_and_writes_episode_json(tmp_path, monkeypatch):
+def test_play_served_runs_the_episode_loop_with_the_live_wrapper(tmp_path, monkeypatch):
     sess = FakeSession(tmp_path / "scene.yaml", "mobile_panda", "open_fridge_door", tmp_path / "sim", "n", 100)
     sess.start()
-    monkeypatch.setattr(S.Observer, "wire", lambda self, node: self.__dict__.update(wired=True))
+    monkeypatch.setattr(S.Observer, "wire", lambda self, node: self.__dict__.update(frames={}, wired=True))
     monkeypatch.setattr(S.Observer, "wait_ready", lambda self, *a, **k: None)
     obs = fed().observe()
     monkeypatch.setattr(S.Observer, "observe", lambda self: obs)
@@ -196,17 +218,34 @@ def test_play_served_runs_the_episode_loop_and_writes_episode_json(tmp_path, mon
 
         def __call__(self, pos, twist):
             sent.append(twist)
+
+    class Live(C.Live):
+        def halt(self):
+            seen.append("halt")
+            return len(sent) >= 3
+
+        def finish(self, episode):
+            seen.append(("finish", episode["steps"]))
     client = FakeClient(sess)
     client.node = object()
-    client.has_result = lambda n: len(sent) >= 3
+    client.has_result = lambda n: False
     client.now = lambda t=iter(np.arange(1.0, 10.0, 0.01)): next(t)
     serve = {"url": "http://x", "prompt": "p", "robot": "mobile_panda", "actions_per_chunk": 20, "image_size": None}
-    ep = S.play_served(client, tmp_path / "r", serve, False, 1.0, 0.1, make_streamer=Streamer)
+    drives = []
+
+    class Again(Live):
+        def driver(self, drive):
+            drives.append(drive)
+            return drive
+    ep = S.play_served(client, tmp_path / "r", serve, False, 1.0, None, Again(), 0.1, make_streamer=Streamer)
+    sent.clear()
+    again = drives[0](0)                                             # the hand-back calls the drive again mid-episode
+    assert again["chunks"] == 1 and again["steps"] >= 3 and len(sent) == again["steps"]
     assert seen[:2] == [("streamer", ["panda_arm_controller", "panda_hand_controller"], 0.1), "matched"]
-    assert ep["steps"] == 3 and ep["chunks"] == 1 and ep["episode"] == 0
+    assert ep["steps"] == 3 and ep["chunks"] == 1 and ("finish", 3) in seen and ep["episode"] == 0
     assert json.loads((tmp_path / "r" / "episode.json").read_text())["inference"]["n"] == 1
     with pytest.raises(ValueError, match="no contract for robot 'nope'"):
-        S.play_served(client, tmp_path / "r2", {**serve, "robot": "nope"}, False, 1.0, 0.1)
+        S.play_served(client, tmp_path / "r2", {**serve, "robot": "nope"}, False, 1.0, None, Live(), 0.1)
 
 
 def test_the_rollout_client_takes_a_served_policy(monkeypatch):
@@ -215,7 +254,7 @@ def test_the_rollout_client_takes_a_served_policy(monkeypatch):
     monkeypatch.setattr(S, "play_served", lambda *a: got.update(args=a))
     C.main(["--sim-out", "s", "--rollout", "r", "--serve", '{"url": "u"}', "--reset", "--ready-s", "7", "--lead-s", "0.2"])
     got["fn"]("client")
-    assert got["args"] == ("client", "r", {"url": "u"}, True, 7.0, 0.2)
+    assert got["args"] == ("client", "r", {"url": "u"}, True, 7.0, None, C.NO_LIVE, 0.2)
 
 
 def test_decode_gives_rgb_at_the_asked_size():

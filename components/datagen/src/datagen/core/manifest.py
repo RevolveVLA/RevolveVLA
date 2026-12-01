@@ -28,8 +28,7 @@ def entries(out: Path, scene_dir: Path, task: str, robot: str, split: str | None
         if result.is_file():
             found.append({"seed": log["seed"], "scene": rel(scene_dir / "scene.yaml"), "robot": robot, "task": task,
                           "episode": t["episode"], "result": rel(result), "bag": rel(bag) if bag.is_dir() else None,
-                          "passed": bool(json.loads(result.read_text())["passed"]) and episodes.bag_closed(scene_dir,
-                                                                                                          t["episode"]),
+                          "passed": bool(json.loads(result.read_text())["passed"]) and episodes.bag_closed(bag),
                           **({"split": split} if split else {}),
                           "datagen": {"expert": t["expert"], "attempt": t["attempt"], "wall_s": t["wall_s"]}})
     return found

@@ -1,9 +1,11 @@
-"""`./revolve evaluate <spec.yaml> [sample|check|rollout|report|all] [--set S] [--dry-run] [--workers N] [--gui|--headless]`.
+"""`./revolve evaluate <spec.yaml> [sample|check|rollout|recover|report|all] [--set S] [--dry-run] [--workers N] [--gui|--headless]`.
 
 Creates only the plugins the requested stages need. `--dry-run` creates the same plugins, so it refuses what the run would
-refuse before its first step (an unknown plugin, bad plugin params, a policy the rollout cannot run), then prints the plan
-from the spec: it builds no set, resolves no checkpoint and writes nothing, so a config the policy cannot run is found by
-the run only. Extra plugin modules are found through $EVAL_PLUGIN_PATH (datagen's, which the sets use, through
+refuse before its first step (an unknown plugin, bad plugin params, a coupled recovery spec it cannot load), then prints
+the plan from the spec: it builds no set, resolves no checkpoint and writes nothing, so a config the policy cannot run is
+found by the run only. A spec with an enabled `recovery:` couples the recovery component (recovery.core.coupling.attach): its live
+recorder wraps the policy and its phase-wise recovery runs on the same worker slots; stage `recover` takes what is left of
+it. Extra plugin modules are found through $EVAL_PLUGIN_PATH (datagen's, which the sets use, through
 $DATAGEN_PLUGIN_PATH; os.pathsep separated). `--workers` / `--gui` override the spec's `run:` block. Exit code: 0 ok, 1
 failed check or error, 2 invalid spec (an unknown plugin or bad plugin params included), 128 + n when stopped by signal n
 (results saved: rerun the same command to resume; the run's containers are removed). Never imports ROS / docker SDKs: the
@@ -34,18 +36,23 @@ def plugin(kind: str, name: str, *args):
         raise SpecError(str(e)) from e
 
 
-def build_plugins(spec: EvalSpec, stages) -> PluginSet:
+def build_plugins(spec: EvalSpec, stages, dry_run: bool = False) -> PluginSet:
     p = PluginSet()
-    if {"sample", "check", "rollout"} & set(stages):
+    if spec.coupled:
+        # Imported here, before the spec's own policy is built, because it registers the recovery test policies.
+        from recovery.core import coupling
+    if {"sample", "check", "rollout", "recover"} & set(stages):
         plugin("training", spec.training.plugin, spec, spec.training.params)         # the sets load it: refuse it now
         p.sets = {n: plugin("set", s.plugin, spec) for n, s in spec.sets.items()}
-    if "rollout" in stages:
+    if {"rollout", "recover"} & set(stages):
         p.policy = plugin("policy", spec.policy.plugin, spec, spec.policy.params)
         p.rollout = plugin("rollout", spec.rollout.plugin, spec, spec.rollout.params)
-        p.rollout.validate(p.policy)                            # SpecError: the rollout cannot run this policy
+        p.rollout.validate(p.policy)                            # the seam for a rollout that cannot run a policy; no plugin uses it yet
         p.judge = plugin("judge", spec.judge.plugin, spec, spec.judge.params)
         if spec.ckpt:
             p.ckpt = plugin("ckpt", spec.ckpt.source, spec, spec.ckpt.params)
+        if spec.coupled:
+            coupling.attach(spec, p, spec.root, Path(spec.out), dry_run=dry_run)
     return p
 
 
@@ -72,10 +79,15 @@ def main(argv: list[str] | None, root: Path) -> int:
     sys.path[:0] = [p for p in os.environ.get("DATAGEN_PLUGIN_PATH", "").split(os.pathsep) if p]
     if a.workers is not None and a.workers < 1:
         ap.error("--workers must be >= 1")
-    stages = STAGES if a.stage == "all" else (a.stage,)
+    root = root or Path.cwd()
     try:
         spec = with_run(load(a.spec, root), a)
-        pipeline = Pipeline(spec, build_plugins(spec, stages), Path(spec.out), a.dry_run, abort=lambda: stop_jobs(spec))
+        stages = tuple(s for s in STAGES if s != "recover" or spec.coupled) if a.stage == "all" else (a.stage,)
+        if a.stage == "recover" and not spec.coupled:
+            raise SpecError("stage recover: this spec has no enabled `recovery:`")
+        # --dry-run still builds the plugins, so an unknown plugin or bad params is refused before the run's first step.
+        pipeline = Pipeline(spec, build_plugins(spec, stages, a.dry_run), Path(spec.out), a.dry_run,
+                            abort=lambda: stop_jobs(spec))
         with interruptible():
             return 0 if pipeline.run(stages, a.set) else 1
     except Interrupted as e:

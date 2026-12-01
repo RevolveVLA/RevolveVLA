@@ -8,6 +8,7 @@ import pytest
 COMP = Path(__file__).resolve().parents[1]
 REPO = COMP.parents[1]
 sys.path[:0] = [str(COMP / "src"), str(REPO / "components" / "datagen" / "src")]
+sys.path.append(str(REPO / "components" / "recovery" / "src"))       # the `recovery:` coupling, as `revolve evaluate` puts it there
 sys.path.append(str(REPO / "components" / "datagen" / "tests"))      # fake_datagen: the fake training generator
 
 

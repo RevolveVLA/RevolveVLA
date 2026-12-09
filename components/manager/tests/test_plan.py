@@ -197,18 +197,6 @@ def test_turn_k_chain(exp, paths):
     assert t[t.index("--val-dataset") + 1] == str(paths.dataset(1, "val"))
 
 
-def selection(paths, k, val=True, **item):
-    run = paths.turn(k - 1) / "eval" / "train" / "scene_3"
-    it = dict(kind="phase", episode_dir=str(run), result=str(run / "episode_0.json"), bag=str(run / "bag"), scene=str(run / "scene.yaml"),
-              config_seed=3, passed=True, segment=None) | item
-    (paths.recipe(k)).mkdir(parents=True, exist_ok=True)
-    (paths.recipe(k) / "selection.json").write_text(json.dumps(dict(splits=dict(train=[it], val=[it] if val else []))))
-
-
-def test_dataset_converts_the_selections_splits(exp, paths):
-    st = P.new_state(exp, SPEC)
-    st["turns"].append(P.new_turn(1))
-    selection(paths, 1)
 @pytest.fixture
 def ood_exp(tmp_path):
     """The evaluation has a second held-out set, `ood`, that the success rate is not taken on."""
@@ -239,6 +227,18 @@ def test_every_heldout_set_is_kept_out_and_none_is_mined(ood_exp, paths):
         P.step_params(st, 1, "dataset", ood_exp, paths)
 
 
+def selection(paths, k, val=True, **item):
+    run = paths.turn(k - 1) / "eval" / "train" / "scene_3"
+    it = dict(kind="phase", episode_dir=str(run), result=str(run / "episode_0.json"), bag=str(run / "bag"), scene=str(run / "scene.yaml"),
+              config_seed=3, passed=True, segment=None) | item
+    (paths.recipe(k)).mkdir(parents=True, exist_ok=True)
+    (paths.recipe(k) / "selection.json").write_text(json.dumps(dict(splits=dict(train=[it], val=[it] if val else []))))
+
+
+def test_dataset_converts_the_selections_splits(exp, paths):
+    st = P.new_state(exp, SPEC)
+    st["turns"].append(P.new_turn(1))
+    selection(paths, 1)
     p = P.step_params(st, 1, "dataset", exp, paths)
     sel = str(paths.recipe(1) / "selection.json")
     assert p["datasets"] == {s: str(paths.dataset(1, s)) for s in ("train", "val")} and p["commands"] == [

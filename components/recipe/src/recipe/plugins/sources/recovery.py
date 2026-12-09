@@ -1,7 +1,8 @@
 """source recovery: the episodes of a recovery run's `manifest.json` (datagen's entries + a `recovery` block). Params: `run` (the
 recovery run's out), `kind` (phase | dagger; default both), `passed` (true default | false | any), `segment` (full default |
 interventions). Item phase = the phase it recovers (phase kind) or where the takeover happened (dagger); the scene is the EVALUATION
-scene it came from (`recovery.from_rollout.scene`), so it splits and is guarded like the rollouts of that scene.
+scene it came from (`recovery.from_rollout.scene`), so it splits and is guarded like the rollouts of that scene. Labels: the episode, the trigger, the rollout it
+came from and the expert and attempt of the entry's `recovery` (else `datagen`) block.
 
 `segment: interventions` keeps, of a dagger episode, only the expert's spans (one item each): the manifest's `recovery.segments`
 [[t0, t1], ...] (a hand-back run) or `recovery.segment` [t0, t1] when the recorder set it,
@@ -64,7 +65,8 @@ class RecoverySource(Source):
                     skipped["no_segment"] += 1
                 scene = resolve(self.root, rec["from_rollout"]["scene"])
                 labels = {"episode": e["episode"], "trigger": rec.get("trigger"), "reason": rec.get("reason"),
-                          **{k: rec["from_rollout"].get(k) for k in ("set", "rollout", "try")}}
+                          **{k: rec["from_rollout"].get(k) for k in ("set", "rollout", "try")},
+                          **{k: v for k, v in {**e.get("datagen", {}), **rec}.items() if k in ("expert", "attempt")}}
                 items += [Item(rec["kind"], self.name, rec["phase"], scene, scene_seed(scene), os.path.dirname(result), result,
                                resolve(self.run, e["bag"]), span, bool(e["passed"]), e.get("task", data.get("task")),
                                e.get("robot", data.get("robot")), duration(result), labels) for span in spans]

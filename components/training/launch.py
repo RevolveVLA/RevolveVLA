@@ -6,9 +6,10 @@
   job = start_train(...); res = finish(job)      # start = non-blocking; /status on job.ip():8000
   job = start_serve(ckpt, job_dir, network)      # policy server on an INTERNAL docker network only
   code, out = in_image(argv, gpu=False, network=None)   # one-off command (tests, parity)
+  main(argv)                                     # ./revolve train: start_train + wait, live progress as PROGRESS lines
 
 Mounts: repo read-only at /repo, runs/ read-write, cache/hf read-write at /hf (HF_HOME: lerobot/smolvla_base and
-SmolVLM2, public, no token). Backends (the experiment's training.backend):
+SmolVLM2, public, no token). Backends (`--backend`):
   local        the container gets the GPU and runs lerobot-train itself
   gpu_machine  a CPU container drives ssh/rsync to the machine (components/training/src/training/gpu_machine.py);
                the user's ~/.ssh and /etc/passwd + /etc/group are mounted read-only (ssh needs the uid's entry).
@@ -19,9 +20,11 @@ not --internal: the server unpickles what clients send.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import pwd
+import signal
 import time
 import uuid
 from dataclasses import dataclass
@@ -41,6 +44,7 @@ HF = REPO / "cache" / "hf"
 ROSETTA = "/repo/ThirdParty/rosetta/policies/lerobot/lerobot_rosetta"
 GPU_HOST_ENV = "REVOLVE_GPU_MACHINE_HOST"
 LABEL = "revolve.component"
+RELAY = ("step", "total_steps", "loss", "eta_s", "s_per_step", "gpu_mem_gb")     # the job's progress main() prints
 
 
 def cpath(p) -> str:
@@ -196,3 +200,51 @@ def in_image(argv, gpu=False, network=None, timeout=900, env=None) -> tuple[int,
         return code, c.logs().decode()
     finally:
         c.remove(force=True)
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="revolve train", description="Train on a dataset in revolve-training; PROGRESS lines "
+                                 "(step, loss, ETA) on stdout until the job ends. Exit 0 when the checkpoint is at --out.")
+    ap.add_argument("dataset", help="a LeRobot v3.0 dataset (the dataset component's output)")
+    ap.add_argument("--out", required=True, help="the checkpoint directory (under runs/)")
+    ap.add_argument("--mode", default="finetune_last", help="finetune_last | from_base | finetune_recovery_only")
+    ap.add_argument("--base", default="lerobot/smolvla_base")
+    ap.add_argument("--prev", help="the previous checkpoint (the modes that start from it)")
+    ap.add_argument("--steps", type=int, required=True)
+    ap.add_argument("--batch-size", type=int, required=True)
+    ap.add_argument("--backend", default="local", help="local | gpu_machine | modal")
+    ap.add_argument("--settings", default="{}", help="the backend's settings as JSON")
+    ap.add_argument("--save-every", type=int)
+    ap.add_argument("--val-dataset", help="a dataset the run does not train on: its loss per checkpoint goes to train.json")
+    return ap
+
+
+def main(argv=None, poll_s=5.0) -> int:
+    """`./revolve train`: start_train, relay its /status progress as PROGRESS lines, finish. SIGTERM stops the job (exit 143)."""
+    a = parser().parse_args(argv)
+    job = start_train(a.dataset, a.out, mode=a.mode, base=a.base, prev=a.prev, steps=a.steps, batch_size=a.batch_size,
+                      backend=a.backend, settings=json.loads(a.settings), save_every=a.save_every,
+                      val_dataset=a.val_dataset)
+
+    def cancelled(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, cancelled)
+    last = None
+    try:
+        while True:
+            job.container.reload()
+            s = J.read_status(job.dir)
+            cur = {k: s.progress[k] for k in RELAY if s and k in s.progress}
+            if cur and cur != last:
+                print("PROGRESS " + json.dumps(cur), flush=True)
+                last = cur
+            if job.container.status not in ("created", "running"):
+                break
+            time.sleep(poll_s)
+    except KeyboardInterrupt:
+        res = stop(job)
+        print(f"train: cancelled after {res['wall_s']} s", flush=True)
+        return 143
+    res = finish(job)
+    print(f"train: exit {res['exit']}, {res['wall_s']} s", flush=True)
+    return 0 if res["exit"] == 0 else 1

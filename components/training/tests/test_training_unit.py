@@ -397,3 +397,50 @@ def test_finish_reports_exit_and_result_then_removes_the_container(tmp_path):
     res = L.finish(L.Job(c, tmp_path, 60.0, time.time()))
     assert res["exit"] == 3 and res["result"] == {"state": "failed"} and res["dir"] == tmp_path
     assert c.removed and (tmp_path / "container.log").read_bytes() == b"log"
+
+
+class FakeJob:
+    """A started job whose container reports `states` one `reload()` at a time; the status.json progress is `progress`."""
+
+    def __init__(self, tmp_path, states, progress):
+        from revolve_common import job as J
+        self.dir, self.timeout, self.t0, self.states, self.stopped = tmp_path, 60.0, time.time(), list(states), False
+        J.write_json(tmp_path / J.STATUS, J.Status(job_id="j", state="running", progress=progress).model_dump(mode="json"))
+        self.container = types.SimpleNamespace(reload=self.reload, stop=lambda timeout=None: setattr(self, "stopped", True),
+                                               status=None)
+
+    def reload(self):
+        self.container.status = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+
+def run_main(monkeypatch, tmp_path, job, argv, finished=0):
+    import launch as L
+    seen = {}
+    monkeypatch.setattr(L, "start_train", lambda *a, **kw: seen.update(args=a, kw=kw) or job)
+    monkeypatch.setattr(L, "finish", lambda j: dict(exit=finished, wall_s=1.0, result=None, dir=j.dir))
+    monkeypatch.setattr(L, "stop", lambda j: (j.container.stop(), dict(exit=None, wall_s=2.0, result=None, dir=j.dir))[1])
+    monkeypatch.setattr(L.signal, "signal", lambda *a: None)
+    return L.main(argv, poll_s=0), seen
+
+
+def test_train_cli_runs_start_train_and_relays_progress(monkeypatch, tmp_path, capsys):
+    job = FakeJob(tmp_path, ["running", "running", "exited"], dict(step=10, total_steps=20, loss=0.5, losses=[[10, 0.5]]))
+    rc, seen = run_main(monkeypatch, tmp_path, job, [
+        "runs/ds", "--out", "runs/ckpt", "--mode", "from_base", "--prev", "runs/prev", "--steps", "20", "--batch-size", "2",
+        "--backend", "gpu_machine", "--settings", '{"scratch": "~/s"}', "--save-every", "10", "--val-dataset", "runs/val"])
+    assert rc == 0 and seen["args"] == ("runs/ds", "runs/ckpt")
+    assert seen["kw"] == dict(mode="from_base", base="lerobot/smolvla_base", prev="runs/prev", steps=20, batch_size=2,
+                              backend="gpu_machine", settings={"scratch": "~/s"}, save_every=10, val_dataset="runs/val")
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == 'PROGRESS {"step": 10, "total_steps": 20, "loss": 0.5}' and out.count(out[0]) == 1   # unchanged: once
+    assert out[-1].startswith("train: exit 0")
+
+
+def test_train_cli_failed_job_and_cancel(monkeypatch, tmp_path, capsys):
+    rc, _ = run_main(monkeypatch, tmp_path, FakeJob(tmp_path, ["exited"], {}), ["d", "--out", "o", "--steps", "1",
+                                                                                "--batch-size", "1"], finished=3)
+    assert rc == 1
+    job = FakeJob(tmp_path, ["running"], {})
+    job.container.reload = lambda: (_ for _ in ()).throw(KeyboardInterrupt)       # the SIGTERM handler's exception
+    rc, _ = run_main(monkeypatch, tmp_path, job, ["d", "--out", "o", "--steps", "1", "--batch-size", "1"])
+    assert rc == 143 and job.stopped and "cancelled" in capsys.readouterr().out

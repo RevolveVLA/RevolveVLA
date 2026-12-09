@@ -22,6 +22,10 @@
   ./revolve dataset merge --out D DATASET [DATASET ...]
                                      dataset jobs in the dataset image (components/dataset/README.md): the passed
                                      episodes of producer manifests -> one LeRobot dataset, or datasets merged
+  ./revolve train DATASET --out D --steps N --batch-size B [--mode M] [--base B] [--prev CKPT] [--backend local|gpu_machine|modal]
+                [--settings JSON] [--save-every N] [--val-dataset V]
+                                     train in the training image, locally or on a GPU machine / Modal
+                                     (components/training/README.md): PROGRESS lines, the checkpoint in D
   ./revolve evaluate <spec.yaml> [sample|check|rollout|report|all] [--set S] [--dry-run] [--workers N] [--gui]
   ./revolve evaluate <spec.yaml> [sample|check|rollout|recover|report|all] [--set S] [--dry-run] [--workers N] [--gui]
                                      evaluation pipeline (spec: specs/eval/, points at a training datagen spec)
@@ -266,6 +270,14 @@ def cmd_dataset(args):
     return launch.run(args)
 
 
+def cmd_train(args):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("training_launch", REPO / "components" / "training" / "launch.py")
+    sys.modules["training_launch"] = launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launch)
+    return launch.main(args)
+
+
 def cmd_evaluate(args):
     sys.path[:0] = [str(REPO / "components" / c / "src") for c in ("datagen", "evaluation", "recovery")]    # recovery: `recovery:` coupling
     from evaluation import cli
@@ -288,6 +300,8 @@ def main():
     reexec_in_venv()
     if sys.argv[1:2] == ["datagen"]:             # its own parser: argparse's REMAINDER rejects a leading --option
         return cmd_datagen(sys.argv[2:])
+    if sys.argv[1:2] == ["train"]:               # same
+        return cmd_train(sys.argv[2:])
     if sys.argv[1:2] == ["evaluate"]:            # same
         return cmd_evaluate(sys.argv[2:])
     if sys.argv[1:2] == ["dataset"]:             # same: its parser is the entrypoint's, in the image
@@ -325,6 +339,8 @@ def main():
                                            help="<spec.yaml> [step] [--split S] [--dry-run] [--workers N] [--gui] | --list-randomisers --task T --robot R")
     sub.add_parser("dataset").add_argument("dataset_args", nargs=argparse.REMAINDER,
                                            help="convert --manifest M ... --turn K --out D | merge --out D DATASET...")
+    sub.add_parser("train").add_argument("train_args", nargs=argparse.REMAINDER,
+                                         help="DATASET --out D --steps N --batch-size B [--mode M] [--prev CKPT] [--backend B]")
     sub.add_parser("evaluate").add_argument("evaluate_args", nargs=argparse.REMAINDER,
                                             help="<spec.yaml> [stage] [--set S] [--dry-run] [--workers N] [--gui]")
     sub.add_parser("recover").add_argument("recover_args", nargs=argparse.REMAINDER,

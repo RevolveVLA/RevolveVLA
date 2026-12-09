@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -64,7 +65,6 @@ def new_turn(k):
 
 
 # ------------------------------------------------------------------ the next action
-def turn_metrics(t):
 def reopen(state, exp):
     """A resume: a step that failed is tried again, counting only the attempts made from now on (`since`), and a step of the last turn
     that was skipped for a reason that no longer holds (max_turns raised: a turn follows and mines) is pending again."""
@@ -80,6 +80,7 @@ def reopen(state, exp):
 
 
 
+def turn_metrics(t):
     return S.turn_metrics(t["steps"]["eval_heldout"]["outputs"])
 
 
@@ -159,8 +160,8 @@ class Paths:
 
 
 def cmd(*args):
-    """A component command: ./revolve <args> in this interpreter (the repo's venv)."""
-    return [sys.executable, str(REPO / "revolve"), *map(str, args)]
+    """A component command: ./revolve <args> in this interpreter (the repo's venv). $REVOLVE_CLI: another entrypoint."""
+    return [sys.executable, os.environ.get("REVOLVE_CLI", str(REPO / "revolve")), *map(str, args)]
 
 
 def check_selection(selection, heldout_dirs):
@@ -235,13 +236,13 @@ def dataset_summary(d):
 
 def collect(step, params):
     """-> (outputs, error). error: the step exited 0 but its outputs are not usable."""
-    out = Path(params["out"])
     if step == "dataset":
         got = {s: dataset_summary(d) for s, d in params["datasets"].items()}
         if not all(got.values()):
             return {}, "no dataset summary"
         return dict(dataset=params["datasets"]["train"], episodes=got["train"].get("episodes"), frames=got["train"].get("frames"),
                     val_dataset=params["datasets"].get("val")), None
+    out = Path(params["out"])
     if step == "datagen":
         m = read(out / "manifest.json")
         d = out / "datasets"

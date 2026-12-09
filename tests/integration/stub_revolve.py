@@ -1,28 +1,40 @@
-"""Stub components for the manager integration tests: steps.py runs this instead of the step's commands when
-REVOLVE_STUB=<script.json> is set. The manager, the step processes, the wrapper, polling, stall kill, retry and resume are real;
-only the work is faked: progress lines, then the files the manager reads in the components' formats (manifest.json,
-datasets/train/meta/revolve_dataset.json, selection.json, train.json + config.json, summary.json).
+"""A stand-in for ./revolve in the manager integration tests ($REVOLVE_CLI): the component commands the loop runs (datagen, recover,
+recipe, dataset convert, train, evaluate), each faking its work: PROGRESS lines, then the files the manager reads, in the components'
+formats (manifest.json, datasets/train/meta/revolve_dataset.json, selection.json, train.json + config.json, summary.json). The manager,
+manager.steps, the wrapper and its status files, stall kill, retry, stop and resume are real.
 
-script.json:
-  duration_s          seconds of PROGRESS lines per step (default 0.5); "durations": {"t1/train": 8}
+$REVOLVE_STUB=<script.json>:
+  duration_s          seconds of PROGRESS lines per command (default 0.5); "durations": {"t1/train": 8}
   fail                {"t1/train": 1}: the first N attempts exit 1
-  hang                {"t0/dataset": 1}: the first N attempts print once, then hang (until the manager cancels them)
+  hang                {"t0/train": 1}: the first N attempts print once, then hang (until the manager cancels them)
   passed              {"<turn>": n}: first-try passes of the held-out evaluation's 10 rollouts (default 0)
   leak                {"<turn>": true}: that turn's selection holds an item of a held-out scene
-Every call is appended to <exp dir>/stub_calls.jsonl (step, turn, attempt).
+Every call is appended to runs/<exp>/stub_calls.jsonl (step, turn, attempt).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
+
+import yaml
 
 from revolve_common import job as J
 
 REPO = Path(__file__).resolve().parents[2]
 ROLLOUTS = 10
+
+
+def flags(args):
+    """{--flag: [values]} of a command line's options."""
+    out = {}
+    for i, a in enumerate(args):
+        if a.startswith("--"):
+            out.setdefault(a, []).append(args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("--") else True)
+    return out
 
 
 def ticks(seconds, train=False):
@@ -33,75 +45,105 @@ def ticks(seconds, train=False):
         time.sleep(0.25)
 
 
-def run(p, job_dir):
-    script = json.loads(Path(os.environ["REVOLVE_STUB"]).read_text())
-    key = f"t{p['turn']}/{p['step']}"
-    exp_dir = REPO / "runs" / p["exp"]
-    with open(exp_dir / "stub_calls.jsonl", "a") as f:
-        f.write(json.dumps(dict(step=p["step"], turn=p["turn"], attempt=p["attempt"], t=time.time())) + "\n")
-    if p["attempt"] < script.get("hang", {}).get(key, 0):
-        print("stub: hanging", flush=True)
-        time.sleep(3600)
-    ticks(script.get("durations", {}).get(key, script.get("duration_s", 0.5)), train=p["step"] == "train")
-    if p["attempt"] < script.get("fail", {}).get(key, 0):
-        print("stub: scripted failure", flush=True)
-        return 1
-    globals()[p["step"].split("_")[0]](p, script)
-    return 0
+def spec_out(spec):
+    return REPO / yaml.safe_load(Path(spec).read_text())["out"]
 
 
 def dataset_summary(d, episodes):
     J.write_json(Path(d) / "meta" / "revolve_dataset.json", dict(episodes=episodes, frames=100 * episodes))
 
 
-def datagen(p, script):
-    out = Path(p["out"])
-    J.write_json(out / "manifest.json", dict(episodes=[dict(seed=s, passed=True) for s in range(4)] + [dict(seed=9, passed=False)]))
-    dataset_summary(out / "datasets" / "train", 4)
+def call(step, out, part, work, train=False):
+    """One command of a step: logged, scripted (hang, fail), its progress, then `work()` writes its files."""
+    script = json.loads(Path(os.environ["REVOLVE_STUB"]).read_text())
+    exp, turn = re.search(r"runs/([^/]+)/", str(out))[1], int((re.search(r"turn_(\d+)", str(out)) or [0, 0])[1])
+    log, key = REPO / "runs" / exp / "stub_calls.jsonl", f"t{turn}/{step}"
+    before = [c for c in map(json.loads, log.read_text().splitlines()) if (c["turn"], c["step"], c["part"]) == (turn, step, part)] \
+        if log.is_file() else []
+    with open(log, "a") as f:
+        f.write(json.dumps(dict(step=step, turn=turn, part=part, attempt=len(before), t=time.time())) + "\n")
+    if len(before) < script.get("hang", {}).get(key, 0):
+        print("stub: hanging", flush=True)
+        time.sleep(3600)
+    ticks(script.get("durations", {}).get(key, script.get("duration_s", 0.5)), train=train)
+    if len(before) < script.get("fail", {}).get(key, 0):
+        print("stub: scripted failure", flush=True)
+        return 1
+    work(script, turn)
+    return 0
 
 
-def recover(p, script):
-    J.write_json(Path(p["out"]) / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=True), dict(passed=False)]))
+def datagen(args):
+    out = spec_out(args[0])
+
+    def work(script, turn):
+        J.write_json(out / "manifest.json", dict(episodes=[dict(seed=s, passed=True) for s in range(4)] + [dict(seed=9, passed=False)]))
+        dataset_summary(out / "datasets" / "train", 4)
+    return call("datagen", out, "all", work)
 
 
-dagger = recover
+def recover(args):
+    spec, stage = args[0], args[1]
+    if stage == "collect":
+        return 0
+    out = spec_out(spec)
+    return call("recover" if stage == "run" else "dagger", out, stage,
+                lambda script, turn: J.write_json(out / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=True),
+                                                                                       dict(passed=False)])))
 
 
-def recipe(p, script):
-    out, k = Path(p["out"]), p["turn"]
-    item = lambda d: dict(kind="phase", episode_dir=str(d), result=str(d / "episode_0.json"), bag=str(d / "bag"),   # noqa: E731
-                          scene=str(d / "scene.yaml"), config_seed=int(d.name[6:]), passed=True, segment=None)
-    run = out.parents[1]
-    heldout = run / f"turn_{k - 1}" / "eval" / "heldout" / "scene_500"
-    mined = run / f"turn_{k - 1}" / "eval" / "train" / "scene_3"
-    J.write_json(out / "selection.json", dict(counts=[], splits=dict(
-        train=[item(mined), *([item(heldout)] if script.get("leak", {}).get(str(k)) else [])], val=[item(mined)])))
+def recipe(args):
+    out = spec_out(args[0])
+
+    def work(script, k):
+        item = lambda d: dict(kind="phase", episode_dir=str(d), result=str(d / "episode_0.json"), bag=str(d / "bag"),   # noqa: E731
+                              scene=str(d / "scene.yaml"), config_seed=int(d.name[6:]), passed=True, segment=None)
+        run = out.parents[1]
+        heldout = run / f"turn_{k - 1}" / "eval" / "heldout" / "scene_500"
+        mined = run / f"turn_{k - 1}" / "eval" / "train" / "scene_3"
+        J.write_json(out / "selection.json", dict(counts=[], splits=dict(
+            train=[item(mined), *([item(heldout)] if script.get("leak", {}).get(str(k)) else [])], val=[item(mined)])))
+    return call("recipe", out, "materialise", work)
 
 
-def dataset(p, script):
-    for s, cmd in zip(p["splits"], p["commands"]):
-        dataset_summary(cmd[cmd.index("--out") + 1], 3 if s == "train" else 1)
+def dataset(args):
+    f = flags(args)                                           # convert --selection S --split train|val --turn K --out D
+    split, out = f["--split"][0], Path(f["--out"][0])
+    return call("dataset", out, split, lambda script, turn: dataset_summary(out, 3 if split == "train" else 1))
 
 
-def train(p, script):
-    c = p["commands"][0]
-    flag = lambda f: c[c.index(f) + 1] if f in c else None             # noqa: E731
-    out = Path(p["out"])
-    J.write_json(out / "config.json", dict(type="stub"))
-    J.write_json(out / "train.json", dict(steps=int(flag("--steps")), mode=flag("--mode"), dataset=c[3], prev=flag("--prev"),
-                                         val_dataset=flag("--val-dataset"), losses=[[10, 1.0], [20, 0.5]]))
+def train(args):
+    f = flags(args)
+    out = Path(f["--out"][0])
+
+    def work(script, turn):
+        J.write_json(out / "config.json", dict(type="stub"))
+        J.write_json(out / "train.json", dict(steps=int(f["--steps"][0]), mode=f["--mode"][0], dataset=args[0],
+                                             prev=f.get("--prev", [None])[0], val_dataset=f.get("--val-dataset", [None])[0],
+                                             losses=[[10, 1.0], [20, 0.5]]))
+    return call("train", out, "train", work, train=True)
 
 
-def eval(p, script):          # noqa: A001  (the step is eval_heldout / eval_mined)
-    out = Path(p["out"])
-    f = out / "summary.json"
-    doc = json.loads(f.read_text()) if f.is_file() else dict(checkpoint=dict(id="stub"), sets={})
-    passed = script.get("passed", {}).get(str(p["turn"]), 0) if p["step"] == "eval_heldout" else 5
-    for n in p["sets"]:
-        doc["sets"][n] = dict(rollouts=ROLLOUTS, first_try_passed=passed, first_try_pass_rate=passed / ROLLOUTS,
-                              passed_with_retries=passed, pass_rate_with_retries=passed / ROLLOUTS, stack_errors=0, complete=True)
-    J.write_json(f, doc)
+def evaluate(args):
+    spec, stage, sets = args[0], args[1], flags(args)["--set"]
+    out = spec_out(spec)
+    if stage == "sample":
+        return 0
+
+    def work(script, turn):
+        f = out / "summary.json"
+        doc = json.loads(f.read_text()) if f.is_file() else dict(checkpoint=dict(id="stub"), sets={})
+        passed = script.get("passed", {}).get(str(turn), 0) if "heldout" in sets else 5
+        for n in sets:
+            doc["sets"][n] = dict(rollouts=ROLLOUTS, first_try_passed=passed, first_try_pass_rate=passed / ROLLOUTS,
+                                  passed_with_retries=passed, pass_rate_with_retries=passed / ROLLOUTS, stack_errors=0, complete=True)
+        J.write_json(f, doc)
+    return call("eval_heldout" if "heldout" in sets else "eval_mined", out, stage, work)
+
+
+COMMANDS = {"datagen": datagen, "recover": recover, "recipe": recipe, "train": train, "evaluate": evaluate,
+            "dataset": lambda args: dataset(args[1:])}               # dataset: `convert ...`
 
 
 if __name__ == "__main__":
-    sys.exit("run through manager.steps")
+    sys.exit(COMMANDS[sys.argv[1]](sys.argv[2:]))

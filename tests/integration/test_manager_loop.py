@@ -1,5 +1,5 @@
-"""The manager loop against stub components (stub_steps.py): the manager process, the step processes, the wrapper's status files,
-stall kill, retry, kill + resume are real; the components' work is scripted. No docker, GPU or simulator. ~1 min."""
+"""The manager loop against a stub ./revolve (stub_revolve.py, $REVOLVE_CLI): the manager process, the step processes, their commands, the
+wrapper's status files, stall kill, retry, kill + resume are real; the components' work is scripted. No docker, GPU or simulator. ~1 min."""
 import json
 import os
 import signal
@@ -34,7 +34,9 @@ def experiment(name, max_turns, script, monkeypatch, stall=6, stop=None):
         shutil.rmtree(REPO / "runs" / name)
     stub = ROOT / f"{name}.stub.json"
     stub.write_text(json.dumps(script))
+    monkeypatch.setenv("REVOLVE_CLI", str(REPO / "tests" / "integration" / "stub_revolve.py"))      # the steps' commands
     monkeypatch.setenv("REVOLVE_STUB", str(stub))
+    monkeypatch.setenv("REVOLVE_GPU_PREFLIGHT", "0")
     monkeypatch.setenv("REVOLVE_POLL_S", "0.3")
     return spec
 
@@ -111,7 +113,7 @@ def test_three_turns_recovery_kill_resume_stop_condition(monkeypatch, capsys, cl
     assert st["status"] == "done" and st["stop_reason"] == "condition", log[-3000:]
     assert st["stop_condition"] == "heldout.success_rate ge 1.0 (now 1.000)" and f"re-attaching to {name}-t1-train-a0 (pid {pid})" in log
     assert len(st["turns"]) == 3
-    ran = [(c["turn"], c["step"]) for c in calls(name)]
+    ran = [(c["turn"], c["step"], c["part"]) for c in calls(name)]
     assert len(ran) == len(set(ran)), ran               # nothing redone, the re-attached training included
     assert len(st["turns"][1]["steps"]["train"]["attempts"]) == 1
     t0, t1, t2 = (t["steps"] for t in st["turns"])

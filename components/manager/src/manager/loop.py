@@ -35,8 +35,8 @@ from . import plan as P
 
 REPO = P.REPO
 FAILED = ("failed", "stalled", "cancelled", "lost")
-
 GRACE_S = 60.0          # a cancelled step's commands get this long to stop their containers (training waits 20 s for one) before SIGKILL
+
 
 def say(msg):
     print(f"{time.strftime('%H:%M:%S')} manager: {msg}", flush=True)
@@ -179,8 +179,6 @@ class Manager:
         return 0 if st["status"] == "done" else 1
 
     def needs_gpu(self, step):
-        if os.environ.get("REVOLVE_STUB"):
-            return False
         return step in P.GPU_STEPS or (step == "train" and self.e.training.backend == "local")
 
     def gpu_preflight(self, k, step):

@@ -45,7 +45,6 @@ def manager(tmp_path, monkeypatch):
     m.paths, m.poll_s, m.gpu_check_s, m.procs = P.Paths(tmp_path / "runs" / m.e.name), 0.05, 0.0, {}
     m.state = P.new_state(m.e, SPEC)
     monkeypatch.setattr(L.P, "step_params", lambda *a: {"commands": [], "watch": str(tmp_path)})
-    monkeypatch.delenv("REVOLVE_STUB", raising=False)
     return m
 
 
@@ -86,6 +85,7 @@ def test_stop_step_cancels_the_wrapper_then_kills_it(procs, tmp_path):
     time.sleep(0.5)
     L.stop_step(dict(pid=stubborn.pid, job_dir=str(tmp_path / "k")), grace_s=0.5)
     assert stubborn.wait(timeout=5) == -9
+
 
 STUBBORN = """
 import subprocess, signal, sys, time
@@ -188,7 +188,6 @@ def test_a_stop_cancels_a_wrapper_whose_pid_was_never_saved(tmp_path):
     assert wrapper.wait(timeout=5) is not None
 
 
-
 def test_newest_file_under_the_watched_dir(tmp_path):
     assert L.newest(tmp_path) == 0.0
     (tmp_path / "a" / "b").mkdir(parents=True)
@@ -251,8 +250,6 @@ def test_no_preflight_for_cpu_steps_and_remote_training(manager, monkeypatch):
     assert all(manager.needs_gpu(x) for x in P.GPU_STEPS)
     manager.e = manager.e.model_copy(update={"training": manager.e.training.model_copy(update={"backend": "local"})})
     assert manager.needs_gpu("train")
-    monkeypatch.setenv("REVOLVE_STUB", "x.json")
-    assert not manager.needs_gpu("datagen") and not manager.needs_gpu("train")
 
 
 def test_gpu_dies_while_a_step_runs(manager, procs, monkeypatch, tmp_path):
@@ -288,6 +285,9 @@ def test_a_changed_spec_is_refused_until_accepted(tmp_path, monkeypatch):
         new = P.read(paths.exp / "state.json")
         assert new["spec_sha256"] == P.spec_hash(spec, specs.load_experiment(spec)) and new["spec_changes"][0]["old"] == st["spec_sha256"]
         assert new["turns"][0]["steps"]["datagen"]["state"] == "done"
+        L.Manager(spec)                                  # accepted: no refusal now
+    finally:
+        shutil.rmtree(paths.exp, ignore_errors=True)
 
 
 def test_a_resume_gives_a_failed_step_two_new_attempts(manager, monkeypatch):
@@ -324,6 +324,3 @@ def test_a_resume_forgets_the_earlier_stop(manager, monkeypatch):
     monkeypatch.setattr(L.P, "next_action", lambda st, e: seen.append((st["stop_reason"], "stop_condition" in st)) or ("stop", "failed"))
     manager.run()
     assert seen == [(None, False)]
-        L.Manager(spec)                                  # accepted: no refusal now
-    finally:
-        shutil.rmtree(paths.exp, ignore_errors=True)

@@ -1,6 +1,6 @@
 """The dataset component's entrypoint (DATASET-v2.md section 7), in the dataset image with Rosetta's install sourced:
 
-  python3 -m dataset.cli convert --manifest M [--manifest M2 ...] [--split S] --turn K --out D
+  python3 -m dataset.cli convert (--manifest M [--manifest M2 ...] | --selection SEL) [--split S] --turn K --out D
   python3 -m dataset.cli merge --out D DATASET [DATASET ...]
 
 `./revolve dataset ...` runs it in a container (launch.py, which parses argv with the same parser()); the HTTP job
@@ -175,13 +175,15 @@ def out_path(arg) -> Path:
 
 def convert(a) -> int:
     out = out_path(a.out)
-    plan = M.read(a.manifest, a.split, a.turn)
-    sources = [Path(m).parent for m in a.manifest] + [p for e in plan.episodes for p in (e.bag, e.result)]
+    given = [a.selection] if a.selection else a.manifest
+    plan = M.read_selection(a.selection, a.split, a.turn) if a.selection else M.read(a.manifest, a.split, a.turn)
+    sources = [Path(m).parent for m in given] + [p for e in plan.episodes for p in (e.bag, e.result)]
 
     def body():
         refuse(plan.problems)
         prompt, cpath = task_facts(plan.task, plan.robot)
-        inputs = dict(manifests=list(map(M.absolute, a.manifest)), manifest_sha256=plan.digests, split=a.split, turn=a.turn,
+        inputs = dict(**{"selection" if a.selection else "manifests": list(map(M.absolute, given))},
+                      manifest_sha256=plan.digests, split=a.split, turn=a.turn,
                       contract=rel(cpath), contract_sha256=sha256(cpath), prompt=prompt)
         if resume(out, "convert", inputs):
             rec = R.read(out)
@@ -280,9 +282,10 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="dataset", description=__doc__.split("\n\n")[0], allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("convert", allow_abbrev=False, help="the passed episodes of producer manifests -> one dataset")
-    c.add_argument("--manifest", action="append", required=True,
-                   help="a producer's manifest.json (repeatable, in order)")
-    c.add_argument("--split", help="only the entries of this split")
+    src = c.add_mutually_exclusive_group(required=True)
+    src.add_argument("--manifest", action="append", help="a producer's manifest.json (repeatable, in order)")
+    src.add_argument("--selection", help="a recipe's selection.json: its passed items, whole episodes only")
+    c.add_argument("--split", help="only the entries of this split (a selection's: its train / val items)")
     c.add_argument("--turn", type=int, required=True, help="the `turn` label of every episode")
     c.add_argument("--out", required=True, help="the dataset directory (built in <out>.partial/)")
     m = sub.add_parser("merge", allow_abbrev=False, help="finished datasets -> one dataset, in the given order")

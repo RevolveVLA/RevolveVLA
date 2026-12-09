@@ -10,16 +10,19 @@ own columns), so `LeRobotDataset(...).meta.episodes` carries them (DATASET-v2.md
   expert    datagen.expert (recovery: its `expert`, else "")
   attempt   datagen.attempt (recovery: its `attempt`, else -1)
   turn      --turn K
-  manifest  the manifest's absolute path
+  manifest  the manifest's (or the recipe selection's) absolute path
 
 Fixed types, never null: LeRobot's metadata parquet writer keeps the first row's schema. Pure Python."""
 from __future__ import annotations
+
+from pathlib import Path
 
 PREFIX = "labels/"
 TYPES = {"source": str, "seed": int, "split": str, "scene": str, "episode": int, "expert": str, "attempt": int,
          "turn": int, "manifest": str}
 NAMES = tuple(TYPES)
 SOURCES = {"datagen": "demo", "recovery": "recovery"}      # the entry's producer block -> source
+ITEM_SOURCES = {"datagen": "demo", "rollout": "rollout", "phase": "recovery", "dagger": "recovery"}   # a selection item's kind
 
 
 class LabelError(ValueError):
@@ -59,6 +62,20 @@ def of_entry(entry: dict, turn: int, manifest: str) -> dict:
         expert, attempt = block.get("expert", ""), block.get("attempt", -1)
     d = dict(source=SOURCES[blocks[0]], seed=entry.get("seed"), split=split_of(entry), scene=entry.get("scene"),
              episode=entry.get("episode"), expert=expert, attempt=attempt, turn=turn, manifest=manifest)
+    return {k: _typed(k, d[k]) for k in NAMES}
+
+
+def of_item(item: dict, split: str, turn: int, selection: str) -> dict:
+    """One item of a recipe's selection.json (components/recipe) in `split` -> its labels; LabelError when it cannot be labelled.
+    The episode number is the result file's (`episode_<n>.json`); expert and attempt come from the item's own labels."""
+    kind, extra = item.get("kind"), item.get("labels")
+    if kind not in ITEM_SOURCES:
+        raise LabelError(f"source: unknown item kind {kind!r}")
+    stem = Path(item["result"]).stem if isinstance(item.get("result"), str) else ""
+    extra = extra if isinstance(extra, dict) else {}
+    d = dict(source=ITEM_SOURCES[kind], seed=item.get("config_seed"), split=split, scene=item.get("scene"),
+             episode=int(stem[8:]) if stem.startswith("episode_") and stem[8:].isdigit() else None,
+             expert=extra.get("expert", ""), attempt=extra.get("attempt", -1), turn=turn, manifest=selection)
     return {k: _typed(k, d[k]) for k in NAMES}
 
 

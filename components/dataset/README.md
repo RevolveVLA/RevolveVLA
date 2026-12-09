@@ -9,6 +9,7 @@ runs it as a job. `convert` builds one dataset from manifests and `merge` joins 
 | Input | From | Format |
 |---|---|---|
 | Producer manifest | datagen (or recovery) | `manifest.json`: task, robot and one entry per episode, `passed` set by the simulator's evaluator |
+| Recipe selection | the recipe component (`<out>/selection.json`) | `splits: {train: [item], val: [item]}`: items with absolute `bag` and `result` paths. Instead of manifests, with `--selection` |
 | Episode bag | the simulator, listed in the manifest | rosbag2 MCAP directory; path relative to the manifest or absolute |
 | Evaluator result | the simulator, listed in the manifest | `episode_<n>.json` with `passed: true` and `duration_s` |
 | Task prompt | `specs/tasks/<task>/task.yaml` | the one task string every frame carries |
@@ -34,6 +35,7 @@ split label is the entry's `split` field, else the first part of a `<split>/<sce
 ```
 ./revolve build dataset [--clean]       # the revolve-dataset image, and Rosetta built into ThirdParty/rosetta/install
 ./revolve dataset convert --manifest M [--manifest M2 ...] [--split S] --turn K --out D    # manifests -> dataset at D
+./revolve dataset convert --selection SEL [--split S] --turn K --out D                    # a recipe's selection.json -> dataset at D
 ./revolve dataset merge --out D DATASET [DATASET ...]                                     # datasets -> one, in order
 python components/dataset/mock_manager.py [--job-dir J] convert|merge ...   # the same job the way the manager runs it
 ```

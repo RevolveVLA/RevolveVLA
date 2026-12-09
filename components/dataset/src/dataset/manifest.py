@@ -111,6 +111,60 @@ def read(manifests, split=None, turn=0) -> Plan:
     return plan
 
 
+def read_selection(selection, split=None, turn=0) -> Plan:
+    """A recipe's selection.json (components/recipe: `splits: {name: [item]}`, absolute paths) -> the passed items of `split` (every
+    split if None) in the file's order, as `read` gives a manifest's entries. An item that is a segment of an episode is a problem:
+    bags are never cut. task and robot are the items' (those a source leaves out, such as a rollout's, take the others')."""
+    plan, m = Plan(), absolute(selection)
+    try:
+        raw = Path(m).read_bytes()
+        doc = json.loads(raw)
+    except (OSError, ValueError) as e:
+        plan.problems.append(f"inputs: {m}: unreadable selection ({e})")
+        return plan
+    plan.digests.append(hashlib.sha256(raw).hexdigest())
+    splits = doc.get("splits") if isinstance(doc, dict) else None
+    if not isinstance(splits, dict) or not all(isinstance(v, list) for v in splits.values()):
+        plan.problems.append(f"inputs: {m}: not a selection (no `splits` mapping of item lists)")
+        return plan
+    if split is not None and split not in splits:
+        plan.problems.append(f"inputs: {m}: no split {split!r} (splits: {sorted(splits)})")
+        return plan
+    base = Path(m).parent
+    for name, items in splits.items():
+        for i, it in enumerate(items if split in (None, name) else ()):
+            where = f"{m} {name}[{i}]"
+            if not isinstance(it, dict):
+                plan.problems.append(f"inputs: {where}: not a mapping")
+            elif it.get("passed") is not True:
+                continue
+            elif it.get("segment") is not None:
+                plan.problems.append(f"inputs: {where}: segment {it['segment']}: a bag is converted whole (recipe `segment: full`)")
+            else:
+                paths = {k: it.get(k) for k in ("bag", "result")}
+                if not all(isinstance(v, str) and v for v in paths.values()):
+                    plan.problems.append(f"inputs: {where}: no `bag` or `result` path ({paths})")
+                    continue
+                for k in ("task", "robot"):
+                    if it.get(k) is None:
+                        continue
+                    if getattr(plan, k) is None:
+                        setattr(plan, k, it[k])
+                    elif getattr(plan, k) != it[k]:
+                        plan.problems.append(f"inputs: {where}: {k} {it[k]!r} != {getattr(plan, k)!r} of the first item")
+                try:
+                    lab = L.of_item(it, name, turn, str(m))
+                except L.LabelError as err:
+                    plan.problems.append(f"inputs: {where}: labels: {err}")
+                    continue
+                plan.episodes.append(Episode(where, _path(base, paths["bag"]), _path(base, paths["result"]), lab))
+    if not plan.problems and not plan.episodes:
+        plan.problems.append(f"inputs: no passed items in {m}" + (f" for split {split!r}" if split is not None else ""))
+    elif not plan.problems and not (plan.task and plan.robot):
+        plan.problems.append(f"inputs: {m}: no item names a task and a robot")
+    return plan
+
+
 def bag_message_counts(bag: Path) -> dict:
     """{topic: message count} from a rosbag2 directory's metadata.yaml."""
     info = yaml.safe_load((bag / BAG_METADATA).read_text())["rosbag2_bagfile_information"]

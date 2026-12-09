@@ -7,7 +7,7 @@
   res = convert(manifests, out, turn, split=None)    start + wait, the manager's calls
   res = merge(datasets, out)
 
-argv: `convert --manifest M ... [--split S] --turn K --out D` or `merge --out D DATASET...`, parsed with the
+argv: `convert (--manifest M ... | --selection SEL) [--split S] --turn K --out D` or `merge --out D DATASET...`, parsed with the
 entrypoint's own parser (cli.parser(): no abbreviated options), so the mounts are exactly the paths it opens.
 Mounts: the repo read-only at /repo, with runs/ writable; Rosetta's install (ThirdParty/rosetta/install) read-only at
 /opt/rosetta/install, where it was built. The repo is also mounted at its own host path (runs/ writable there too),
@@ -98,16 +98,17 @@ def _paths(argv, cwd: Path, job_dir=None):
     if a.cmd == "convert":
         M = _dataset("manifest")
         args = ["convert"]
-        for m in a.manifest:
+        flag, given = ("selection", [a.selection]) if a.selection else ("manifest", a.manifest)
+        for m in given:
             arg, p = fix(m)
-            args.append(f"--manifest={arg}")
-            # the manifest's directory, unless that holds the writable output's parent: then the file alone
+            args.append(f"--{flag}={arg}")
+            # the manifest's (or selection's) directory, unless that holds the writable output's parent: then the file alone
             writable = [out_p.parent, out_p.parent.resolve(), REPO / "runs"]
             if job_dir is not None:
                 writable += [Path(os.path.abspath(job_dir)), Path(job_dir).resolve()]
             holds_writable = any(_under(w, p.parent) for w in writable)
             ro.append(p if holds_writable else p.parent)
-            plan = M.read([str(p)])
+            plan = M.read_selection(str(p)) if a.selection else M.read([str(p)])
             ro += [q for e in plan.episodes for q in (e.bag, e.result)]
         args += ([f"--split={a.split}"] if a.split is not None else []) + [f"--turn={a.turn}", f"--out={out}"]
     else:

@@ -112,9 +112,9 @@ def read(manifests, split=None, turn=0) -> Plan:
 
 
 def read_selection(selection, split=None, turn=0) -> Plan:
-    """A recipe's selection.json (components/recipe: `splits: {name: [item]}`, absolute paths) -> the passed items of `split` (every
-    split if None) in the file's order, as `read` gives a manifest's entries. An item that is a segment of an episode is a problem:
-    bags are never cut. task and robot are the items' (those a source leaves out, such as a rollout's, take the others')."""
+    """A recipe's selection.json (components/recipe: `splits: {name: [item]}`, absolute paths) -> the items of `split` (every split if
+    None) in the file's order, as `read` gives a manifest's entries. An item that did not pass, or is a segment of an episode, is a
+    problem: nothing is re-judged and bags are never cut. task and robot are the items' (those a source leaves out, such as a rollout's, take the others')."""
     plan, m = Plan(), absolute(selection)
     try:
         raw = Path(m).read_bytes()
@@ -137,7 +137,8 @@ def read_selection(selection, split=None, turn=0) -> Plan:
             if not isinstance(it, dict):
                 plan.problems.append(f"inputs: {where}: not a mapping")
             elif it.get("passed") is not True:
-                continue
+                plan.problems.append(f"inputs: {where}: `passed` is {it.get('passed')!r}: only passed episodes are converted "
+                                     f"(recipe `passed: true`)")
             elif it.get("segment") is not None:
                 plan.problems.append(f"inputs: {where}: segment {it['segment']}: a bag is converted whole (recipe `segment: full`)")
             else:

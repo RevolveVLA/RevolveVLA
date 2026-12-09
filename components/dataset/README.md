@@ -19,6 +19,10 @@ runs it as a job. `convert` builds one dataset from manifests and `merge` joins 
 Only entries with `passed: true` are used, in manifest order; nothing is re-judged and no folder is scanned. The
 split label is the entry's `split` field, else the first part of a `<split>/<scene dir>/<file>` scene path.
 
+A selection's items are used in its order, `--split` picking its `train` or `val` items; the split label is the selection's
+split and `source` is `demo`, `rollout` or `recovery` after the item's kind. An item that did not pass (recipe `passed: any`) or
+that is a segment of an episode (recipe `segment: interventions`) is refused: nothing is re-judged and a bag is converted whole.
+
 ## Outputs
 
 | Output | Where | Read by |

@@ -153,10 +153,10 @@ def test_stall_kill_retry_and_max_turns(monkeypatch, cleanup):
     assert st["turns"][1]["steps"]["eval_mined"]["state"] == "skipped" and len(st["turns"]) == 2     # the last turn
 
 
-def test_failed_twice_stops_with_error(monkeypatch, cleanup):
+def test_failed_twice_stops_with_error_and_a_resume_tries_again(monkeypatch, cleanup):
     name = "mt_fail"
     cleanup.append(name)
-    spec = experiment(name, 3, dict(fail={"t0/train": 2}), monkeypatch)
+    spec = experiment(name, 1, dict(fail={"t0/train": 2}), monkeypatch)
     assert cli.start(str(spec), resume=False) == 0
     st = wait(finished, name)
     assert st["status"] == "failed" and st["stop_reason"] == "failed"
@@ -165,6 +165,11 @@ def test_failed_twice_stops_with_error(monkeypatch, cleanup):
     assert "turn 0 train: failed twice" in s["error"]
     assert st["turns"][0]["steps"]["eval_heldout"]["state"] == "pending"
     assert [c["step"] for c in calls(name)].count("train") == 2
+    (ROOT / f"{name}.stub.json").write_text("{}")                        # the cause is gone: a resume tries the step again
+    assert cli.start(name, resume=True) == 0
+    st = wait(lambda s: finished(s) and s["status"] == "done", name)
+    assert st["stop_reason"] == "max_turns" and st["error"] is None and st["turns"][0]["steps"]["train"]["state"] == "done"
+    assert [a["state"] for a in st["turns"][0]["steps"]["train"]["attempts"]] == ["failed", "failed", "succeeded"]
 
 
 def test_heldout_never_trains(monkeypatch, cleanup):

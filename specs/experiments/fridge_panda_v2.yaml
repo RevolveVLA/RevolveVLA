@@ -14,7 +14,7 @@ recovery:
   dagger: specs/recovery/fridge_smolvla_dagger.yaml
 recipe: specs/recipes/fridge_loop.yaml
 training:
-  mode: finetune_last                         # finetune_last | from_base | finetune_recovery_only
+  mode: finetune_last                         # finetune_last | from_base | finetune_recovery_only (turn 0: finetune_last)
   steps: 2000
   batch_size: 16
   backend: gpu_machine                        # local | gpu_machine | modal; gpu_machine's host: $REVOLVE_GPU_MACHINE_HOST

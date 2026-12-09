@@ -241,10 +241,10 @@ def test_every_heldout_set_is_kept_out_and_none_is_mined(ood_exp, paths):
 
     p = P.step_params(st, 1, "dataset", exp, paths)
     sel = str(paths.recipe(1) / "selection.json")
-    assert p["splits"] == ["train", "val"] and p["commands"] == [
+    assert p["datasets"] == {s: str(paths.dataset(1, s)) for s in ("train", "val")} and p["commands"] == [
         P.cmd("dataset", "convert", "--selection", sel, "--split", s, "--turn", 1, "--out", paths.dataset(1, s)) for s in ("train", "val")]
     selection(paths, 1, val=False)
-    assert P.step_params(st, 1, "dataset", exp, paths)["splits"] == ["train"]
+    assert list(P.step_params(st, 1, "dataset", exp, paths)["datasets"]) == ["train"]
     finish(st, 1, "dataset", dataset=str(paths.dataset(1)), val_dataset=None)
     assert "--val-dataset" not in P.step_params(st, 1, "train", exp, paths)["commands"][0]
 
@@ -284,7 +284,7 @@ def test_collect_datagen_recovery_recipe_dataset_train(paths):
     assert P.collect("recipe", dict(out=str(paths.recipe(1))))[1] == "no selection.json"
     write(paths.recipe(1) / "selection.json", dict(splits=dict(train=[1, 2], val=[3]), counts=[]))
     assert P.collect("recipe", dict(out=str(paths.recipe(1))))[0]["items"] == dict(train=2, val=1)
-    turn = dict(out=str(paths.turn(1)), splits=["train", "val"])
+    turn = dict(datasets={s: str(paths.dataset(1, s)) for s in ("train", "val")})
     assert P.collect("dataset", turn)[1] == "no dataset summary"
     for s, n in (("train", 3), ("val", 1)):
         write(paths.dataset(1, s) / "meta" / "revolve_dataset.json", dict(episodes=n, frames=10 * n))

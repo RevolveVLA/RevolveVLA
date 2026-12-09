@@ -209,7 +209,7 @@ def step_params(state, k, step, exp, paths):
         splits = [s for s in ("train", "val") if s == "train" or doc["splits"].get(s)]
         return dict(commands=[cmd("dataset", "convert", "--selection", selection, "--split", s, "--turn", k, "--out",
                                   paths.dataset(k, s)) for s in splits],
-                    out=str(paths.turn(k)), splits=splits, watch=str(paths.turn(k)))
+                    datasets={s: str(paths.dataset(k, s)) for s in splits}, watch=str(paths.turn(k)))
     if step == "train":
         val = dataset_of(state, k, "val_dataset")
         mode = "finetune_last" if t.mode == "finetune_recovery_only" and not k else t.mode     # turn 0 has demonstrations only
@@ -236,6 +236,12 @@ def dataset_summary(d):
 def collect(step, params):
     """-> (outputs, error). error: the step exited 0 but its outputs are not usable."""
     out = Path(params["out"])
+    if step == "dataset":
+        got = {s: dataset_summary(d) for s, d in params["datasets"].items()}
+        if not all(got.values()):
+            return {}, "no dataset summary"
+        return dict(dataset=params["datasets"]["train"], episodes=got["train"].get("episodes"), frames=got["train"].get("frames"),
+                    val_dataset=params["datasets"].get("val")), None
     if step == "datagen":
         m = read(out / "manifest.json")
         d = out / "datasets"
@@ -251,12 +257,6 @@ def collect(step, params):
         s = read(out / "selection.json")
         return (dict(items={k: len(v) for k, v in s["splits"].items()}, counts=s.get("counts")), None) if s \
             else ({}, "no selection.json")
-    if step == "dataset":
-        got = {s: dataset_summary(out / ("dataset" if s == "train" else f"dataset_{s}")) for s in params["splits"]}
-        if not all(got.values()):
-            return {}, "no dataset summary"
-        return dict(dataset=str(out / "dataset"), episodes=got["train"].get("episodes"), frames=got["train"].get("frames"),
-                    val_dataset=str(out / "dataset_val") if "val" in got else None), None
     if step == "train":
         t = read(out / "train.json")
         if not t or not (out / "config.json").is_file():

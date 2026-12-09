@@ -1,0 +1,20 @@
+# The data of each training round of the experiment loop on open_fridge_door (specs/experiments/fridge_panda_v2.yaml): the base demonstrations, the
+# passed rollouts of the previous checkpoint, its phase-wise recovery and DAgger episodes, in per-source / per-phase amounts, divided into train /
+# val by scene. The manager binds the runs of the turn (`manifest`, `run`) and sets `exclude` (the held-out sets of the previous evaluation) and `out`.
+# Whole episodes only: the dataset component does not cut a bag, so `segment: full`. Run alone: `./revolve recipe <this> [resolve|check|materialise]`
+# after the runs exist.
+seed: 0
+unit: episodes
+sources:
+  base:     {plugin: datagen,  manifest: runs/datagen/fridge_panda_v2/manifest.json}
+  rollouts: {plugin: rollouts, run: runs/eval/fridge_smolvla_v2, passed: true}
+  recovery: {plugin: recovery, run: runs/recovery/fridge_smolvla_phases, kind: phase}
+  dagger:   {plugin: recovery, run: runs/recovery/fridge_smolvla_dagger, kind: dagger, segment: full}
+take:
+  base:     all
+  rollouts: 20
+  recovery: {approach: 10, grasp: 10}
+  dagger:   {approach: 5, grasp: 10, open: 15}
+splits: {train: 0.9, val: 0.1}
+on_short: warn
+out: runs/recipes/fridge_loop

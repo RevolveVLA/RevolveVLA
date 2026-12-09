@@ -1,0 +1,26 @@
+# The loop on open_fridge_door with mobile_panda and SmolVLA: `./revolve run fridge_panda_v2 [--dry-run]` (components/manager/README.md).
+# Turn 0: datagen (specs/datagen/fridge_panda_v2.yaml), train on its `train` dataset, evaluate the checkpoint.
+# Turn k: recover from the previous checkpoint (phase-wise on its failures, DAgger under the recorder), pick the round's data with the recipe,
+# convert it to a dataset, train, evaluate. The specs below are run as they are, each turn's run with its own `out` and checkpoint
+# (runs/fridge_panda_v2/turn_<k>/); the evaluation's sets other than `eval.heldout` are the ones the recovery mines.
+name: fridge_panda_v2
+max_turns: 3                                  # the pass limit
+datagen: specs/datagen/fridge_panda_v2.yaml
+eval:
+  spec: specs/eval/fridge_smolvla_v2.yaml     # ckpt, out and train are the loop's; sets: heldout (kept unseen) and train (mined)
+  heldout: [heldout]
+recovery:
+  phases: specs/recovery/fridge_smolvla_phases.yaml
+  dagger: specs/recovery/fridge_smolvla_dagger.yaml
+recipe: specs/recipes/fridge_loop.yaml
+training:
+  mode: finetune_last                         # finetune_last | from_base | finetune_recovery_only
+  steps: 2000
+  batch_size: 16
+  backend: gpu_machine                        # local | gpu_machine | modal; gpu_machine's host: $REVOLVE_GPU_MACHINE_HOST
+  settings: {scratch: ~/revolve_scratch}
+stop:                                         # optional; default: every held-out rollout passes on its first try
+  any:
+    - {metric: heldout.success_rate, ge: 0.8, for_turns: 2}
+    - {metric: heldout.success_rate, plateau: {patience: 1, min_delta: 0.05}}
+stall_timeout_s: 1800

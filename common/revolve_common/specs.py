@@ -6,6 +6,7 @@ specs/ layout (every name = its folder name):
   robots/<r>/contract.yaml  the robot's Rosetta contract (dataset / policy I/O; check_contract)
   tasks/<t>/task.yaml       the task on a scene: prompt, targets, ordered phases, budget, sanity overrides
   tasks/sanity.yaml         the sanity checks every task gets (a keyed map of checks, nothing else)
+  experiments/<e>.yaml      a manager loop: the datagen, eval, recovery and recipe specs it runs + training and stop rules
 
 A condition is one metric with its parameters, one comparison and an optional hold time:
   {metric: distance, from: robot::tcp, to: handle, le: 0.015}
@@ -32,6 +33,8 @@ from typing import Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from . import stop as S
 
 OPS = ("lt", "le", "eq", "ge", "gt")
 AXES = ("x", "-x", "y", "-y", "z", "-z")
@@ -685,9 +688,132 @@ def check_robot_refs(task, scene, models, sanity, robot):
     return errors + check_robot_start(scene, robot)
 
 
+# ------------------------------------------------------------------ experiment
+class Plateau(Strict):
+    patience: int = Field(ge=1)
+    min_delta: float = Field(default=0.0, ge=0)
+
+
+class StopCondition(Strict):
+    """One held-out metric (stop.METRICS) against a threshold, or a plateau; for_turns: met that many turns in a row."""
+    metric: str
+    ge: float | None = Field(default=None, ge=0, le=1)
+    gt: float | None = Field(default=None, ge=0, le=1)
+    le: float | None = Field(default=None, ge=0, le=1)
+    lt: float | None = Field(default=None, ge=0, le=1)
+    plateau: Plateau | None = None
+    for_turns: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.metric not in S.METRICS:
+            raise ValueError(f"metric: unknown metric {self.metric!r} (known: {list(S.METRICS)})")
+        given = [o for o in (*S.OPS, "plateau") if getattr(self, o) is not None]
+        if len(given) != 1:
+            raise ValueError(f"metric {self.metric}: exactly one of {(*S.OPS, 'plateau')} is needed, got {given or 'none'}")
+        return self
+
+    @property
+    def op(self):
+        return next((o for o in S.OPS if getattr(self, o) is not None), None)
+
+    @property
+    def threshold(self):
+        return getattr(self, self.op) if self.op else None
+
+
+class Stop(Strict):
+    """When the loop ends before max_turns: `any` condition met, or `all` of them, after a turn."""
+    any: list[StopCondition] | None = Field(default=None, min_length=1)
+    all: list[StopCondition] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one(self):
+        if (self.any is None) == (self.all is None):
+            raise ValueError("exactly one of any, all is needed")
+        return self
+
+    @property
+    def mode(self):
+        return "any" if self.any is not None else "all"
+
+    @property
+    def conditions(self):
+        return self.any if self.any is not None else self.all
+
+
+class Training(Strict):
+    """What launch.start_train needs (components/training/README.md); the dataset, out and prev are the loop's."""
+    mode: Literal["finetune_last", "from_base", "finetune_recovery_only"] = "finetune_last"
+    base: str = "lerobot/smolvla_base"
+    steps: int = Field(ge=1)
+    batch_size: int = Field(ge=1)
+    backend: Literal["local", "gpu_machine", "modal"]
+    settings: dict[str, Any] = {}           # the backend's (gpu_machine: scratch, host; modal: gpu)
+    save_every: int | None = Field(default=None, ge=1)
+
+
+class Recovery(Strict):
+    """The recovery specs of a turn: `phases` (a spec with `phases:`, run on the failures of the previous checkpoint's evaluation)
+    and `dagger` (a spec with `live:`, which rolls that checkpoint out under the recorder)."""
+    phases: str | None = None
+    dagger: str | None = None
+
+
+class EvalRef(Strict):
+    spec: str
+    heldout: list[str] = Field(min_length=1)      # the eval sets the success metric is taken on (kind heldout: never trained on)
+
+
+class Experiment(Strict):
+    """The loop. Turn 0: datagen, train, evaluate. Turn k: recovery, recipe, dataset, train, evaluate; it ends when `stop` is met
+    after a turn's held-out evaluation (default: every held-out rollout passes on its first try) or after max_turns. The component
+    specs are paths from the repo's root; the manager gives each turn's run its own `out` and checkpoint."""
+    name: str
+    max_turns: int = Field(ge=1)
+    datagen: str
+    eval: EvalRef
+    recovery: Recovery = Recovery()
+    recipe: str
+    training: Training
+    stop: Stop = Stop(any=[StopCondition(metric="heldout.success_rate", ge=1.0)])
+    stall_timeout_s: float = Field(default=1800, gt=0)      # a step with no progress line and no new file for this long is cancelled
+
+    @property
+    def refs(self):
+        """{key: path} of the component specs the experiment names."""
+        return {"datagen": self.datagen, "eval.spec": self.eval.spec, "recipe": self.recipe,
+                **{f"recovery.{k}": v for k, v in self.recovery if v}}
+
+
+def check_experiment(exp, repo):
+    """The component specs an experiment names exist and have what the loop reads from them -> error lines."""
+    errs = [f"{k}: no {repo / v}" for k, v in exp.refs.items() if not (repo / v).is_file()]
+    if errs:
+        return errs
+    raw = {k: read_yaml(repo / v) for k, v in exp.refs.items()}
+    if "converter" not in raw["datagen"] or "train" not in (raw["datagen"].get("splits") or {}):
+        errs.append("datagen: needs a `converter:` and a `train` split (turn 0 trains on its datasets/train)")
+    sets = raw["eval.spec"].get("sets") or {}
+    for n in exp.eval.heldout:
+        if not isinstance(sets.get(n), dict) or "from" in sets[n] or sets[n].get("kind", "heldout") != "heldout":
+            errs.append(f"eval.heldout: {n!r} is not a held-out set of {exp.eval.spec} (its sets: {list(sets)})")
+    for k, block in (("phases", "phases"), ("dagger", "live")):
+        if getattr(exp.recovery, k) and block not in raw[f"recovery.{k}"]:
+            errs.append(f"recovery.{k}: {getattr(exp.recovery, k)} has no `{block}:` block")
+    if "train" not in (raw["recipe"].get("splits") or {}):
+        errs.append("recipe: needs a `train` split (the turn's dataset)")
+    made = {"phase": exp.recovery.phases, "dagger": exp.recovery.dagger}
+    for n, src in (raw["recipe"].get("sources") or {}).items():
+        if src.get("plugin") == "recovery" and not made.get(src.get("kind")):
+            errs.append(f"recipe: source {n!r} needs `kind: phase` or `dagger`, with the matching `recovery:` spec")
+    return errs
+
+
 # ------------------------------------------------------------------ loader
 REPO_SPECS = Path(__file__).resolve().parents[2] / "specs"    # this repo's specs/ (scene instances resolve against it)
 KINDS = {"tasks": Task, "robots": Robot, "scenes": Scene}
+EXPERIMENTS = "experiments"
 FILES = {"tasks": "task.yaml", "robots": "robot.yaml", "scenes": "scene.yaml"}
 
 
@@ -818,7 +944,7 @@ def _load(path, root, kind, assets, instance=False, scene=None):
 
 
 def load(path, assets=True, root=None):
-    """Load and validate one spec file -> Scene, Robot, Task, or {key: SanityCheck} for tasks/sanity.yaml.
+    """Load and validate one spec file -> Scene, Robot, Task, Experiment, or {key: SanityCheck} for tasks/sanity.yaml.
     A scene's model:// names and joints, and a task's entities, are checked against the model SDFs
     (assets=False: names only, no asset files read). Raises SpecError with every problem found.
     A file named scene.yaml outside any specs/ directory (find_root) is a scene instance (e.g. one a randomizer wrote
@@ -835,9 +961,24 @@ def load(path, assets=True, root=None):
     if path.resolve() == (root / "tasks" / SANITY_FILE).resolve():
         return load_sanity(root)
     rel = path.resolve().relative_to(root).parts
+    if rel[:1] == (EXPERIMENTS,):
+        return load_experiment(path, root)
     if len(rel) != 3 or rel[0] not in KINDS or rel[2] != FILES[rel[0]]:
-        raise SpecError(f"{path}: not specs/{{scenes,robots,tasks}}/<name>/<kind>.yaml or specs/tasks/{SANITY_FILE}")
+        raise SpecError(f"{path}: not specs/{{scenes,robots,tasks}}/<name>/<kind>.yaml, specs/experiments/<name>.yaml or specs/tasks/{SANITY_FILE}")
     return _load(path, root, rel[0], assets)[0]
+
+
+def load_experiment(path, root=None):
+    """specs/experiments/<name>.yaml -> Experiment (name = the file's stem); the component specs it names (paths from the repo of
+    `root`, a specs/ directory: default the repo's own) must exist and have what the loop reads from them."""
+    path = Path(path)
+    exp = parse(Experiment, path)
+    if exp.name != path.stem:
+        raise SpecError(f"{path}: name {exp.name!r} != its file {path.stem!r}")
+    errs = check_experiment(exp, Path(root or REPO_SPECS).parent)
+    if errs:
+        _fail(path, "experiment", errs)
+    return exp
 
 
 def resolve(root, task, robot=None, assets=True, scene=None):
@@ -885,9 +1026,9 @@ def check_run(scene, robot=None, task=None, assets=True, root=REPO_SPECS):
 
 
 def all_specs(root):
-    """Every spec file under specs/: scenes, robots, tasks/sanity.yaml, tasks."""
+    """Every spec file under specs/: scenes, robots, tasks/sanity.yaml, tasks, experiments."""
     root = Path(root)
     out = [p for k in ("scenes", "robots") for p in sorted((root / k).glob(f"*/{FILES[k]}"))]
     if (root / "tasks" / SANITY_FILE).is_file():
         out.append(root / "tasks" / SANITY_FILE)
-    return out + sorted((root / "tasks").glob("*/task.yaml"))
+    return out + sorted((root / "tasks").glob("*/task.yaml")) + sorted((root / EXPERIMENTS).glob("*.yaml"))

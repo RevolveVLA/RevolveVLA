@@ -35,7 +35,7 @@
   ./revolve recipe <recipe.yaml> [resolve|check|materialise] [--dry-run]
                                      picks the data of a training round from finished runs (spec: specs/recipes/)
   ./revolve validate [spec.yaml ...] [--robot R] [--no-assets]   load and validate specs (default: every scene,
-                                     robot and task under specs/, and tasks/sanity.yaml; or scene instance files,
+                                     robot, task and experiment under specs/, and tasks/sanity.yaml; or scene instance files,
                                      components/simulator/README.md), against the model SDFs in the scene's asset
                                      search path; a robot with its Rosetta contract (specs/robots/<r>/contract.yaml:
                                      topics vs the simulator's record.yaml, joints vs its controllers);
@@ -110,6 +110,9 @@ def cmd_validate(a):
                 if errs:
                     raise specs.SpecError("\n".join([f"{p.parent / specs.CONTRACT_FILE}: invalid", *errs]))
                 print(f"OK {p}: robot {r.name}, poses {', '.join(r.poses)}, contract {specs.CONTRACT_FILE}")
+            elif isinstance(r, specs.Experiment):
+                print(f"OK {p}: experiment {r.name}, max_turns {r.max_turns}, training {r.training.mode} on {r.training.backend}, "
+                      f"stop {r.stop.mode} of {len(r.stop.conditions)}")
             else:
                 print(f"OK {p}: sanity base, checks {', '.join(r)}")
         except specs.SpecError as e:

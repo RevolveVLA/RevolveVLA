@@ -53,7 +53,7 @@ Status of the pipeline on this branch:
 | Specs (`specs/`, `common/revolve_common/specs.py`) | New scene / robot / task / sanity formats, validated by `./revolve validate`. |
 | Datagen (`components/datagen`) | v2 code: a live ROS 2 client of one sim per scene instance, the `moveit` expert streaming the action, `./revolve datagen <spec> all` through sampling, generation, conversion to one dataset per split, and the bag check. Section 14 lists what is verified. |
 | Dataset (`components/dataset`) | Adapted: converts datagen's manifest (accepted episodes) into LeRobot datasets with the robot's Rosetta contract (`components/dataset/DATASET-v2.md`). |
-| Manager (`components/manager`, `revolve run/resume/status/stop`) | **Broken and removed from the CLI for now.** Datagen v2 is tested in isolation with its own `mock_manager.py`. |
+| Manager (`components/manager`, `revolve run/resume/status/stop`) | Drives the component CLIs, datagen's included (`components/manager/README.md`). Datagen v2 is also tested in isolation with its own `mock_manager.py`. |
 | Recovery, training, evaluation | Not covered by this document. |
 
 ## 2. What changed since the old datagen
@@ -794,11 +794,11 @@ What moved or was deleted, and why your old imports break:
 | `components/simulator/launch.py` (the simulator HTTP job: `replay` jobs), `components/simulator/ros/Dockerfile` | `./revolve sim` (section 4.1). |
 | `common/revolve_common/metrics.py` (+ its test) | The evaluator's `revolve_sim/metrics.py` (internal) and the metric registry in `specs.METRICS`. |
 | The old schemas in `common/revolve_common/specs.py` (experiments, task start blocks, planner fields `detailed`/`skip`/`floor`, contracts) | The new `specs.py` (section 9). |
-| `specs/experiments/*.yaml` | Nothing yet (the manager is broken). Your job YAML (section 8.2) carries task, robot, scenes. |
+| `specs/experiments/*.yaml` | The experiment spec names the component specs of a loop (`components/manager/README.md`). Your job YAML (section 8.2) carries task, robot, scenes. |
 | the old `specs/robots/*/contract.yaml` | New hand-written Rosetta contracts at the same paths (section 5.3; `components/dataset/DATASET-v2.md`). |
 | `ThirdParty/franka_description` | `moveit_resources_panda_description` (ROS binaries). |
 | `components/simulator/src/sim/robots/`, `model.py`, the custom controller, `gen_camera_model.py`, old robot YAMLs | `specs/robots/<r>/` (xacro + controllers.yaml + robot.yaml + moveit/). |
-| `revolve run / resume / status / stop` | Removed with the manager for now. |
+| `revolve run / resume / status / stop` | Back, driving the component CLIs (`components/manager/README.md`). |
 | `components/simulator/assets_pipeline/` | `assets_pipeline/` at the repo root (`./revolve assets`, its own image). |
 
 Still there and usable: `revolve_common.job`, `revolve_common.wrapper`, `revolve_common.gpu`,

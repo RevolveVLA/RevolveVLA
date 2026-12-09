@@ -1,57 +1,104 @@
 # manager
 
-The manager runs the experiment loop: datagen, then dataset, training and evaluation, then recovery on the
-failures, turn after turn. It runs each step in its own container, watches it, retries it once, and can resume
-after a crash.
-
-Status on main: the manager does not run. Its `./revolve run`, `resume`, `status` and `stop` commands were removed
-from the CLI together with the experiment specs (`specs/experiments/`). Its code still calls
-`specs.load_experiment` and the step scripts `generate.py`, `starts.py` and `evaluate.py`, which no longer exist.
-The rest of this page describes the design, for when the manager is ported to the new components.
+The manager runs the experiment loop: datagen, training and evaluation, then recovery, a recipe, a dataset, training and
+evaluation again, turn after turn, until the held-out success rate says stop or the turns run out. It drives the other
+components through their own commands (`./revolve datagen|recover|recipe|dataset|train|evaluate`), watches each step,
+retries it once, and can resume after a crash.
 
 ## Inputs
 
 | Input | Comes from | Format |
 |---|---|---|
-| Experiment spec | `specs/experiments/<exp>.yaml` (removed) | task, robot, seeds (train, probe, held-out), training block, `max_turns`, `stall_timeout_s` |
-| Component entry points | each component | datagen, evaluation and recovery CLIs; dataset `launch.turn_dataset`; training `launch.start_train` |
-| Docker | the host's Docker socket | the manager and every step run as containers from `revolve-manager` |
-| Environment | your shell | every `REVOLVE_*` variable is passed on to the steps; `REVOLVE_GPU_PREFLIGHT=0` skips the GPU checks |
+| Experiment spec | `specs/experiments/<exp>.yaml` (example: `fridge_panda_v2.yaml`) | names the component specs of the loop, plus `training`, `max_turns`, `stop`, `stall_timeout_s` (below) |
+| Component specs | the paths the experiment names: `datagen`, `eval.spec`, `recovery.phases`, `recovery.dagger`, `recipe` | the specs `./revolve datagen`, `evaluate`, `recover` and `recipe` take. Used as templates: each run gets its own `out` and checkpoint |
+| Host | the repo's `.venv`, Docker, the images of the components that run in them | the manager itself needs no image; the steps need what their commands need (simulator, dataset, training) |
+| Environment | your shell | `REVOLVE_GPU_PREFLIGHT=0` skips the GPU checks; `REVOLVE_GPU_MACHINE_HOST` is the `gpu_machine` training backend's host |
+
+```yaml
+name: fridge_panda_v2            # = the file name
+max_turns: 3                     # the pass limit
+datagen: specs/datagen/fridge_panda_v2.yaml            # needs a `converter:` and a `train` split
+eval:
+  spec: specs/eval/fridge_smolvla_v2.yaml
+  heldout: [heldout]             # the eval sets the success rate is taken on (never trained on); the others are mined
+recovery:                        # both optional
+  phases: specs/recovery/fridge_smolvla_phases.yaml    # phase-wise, on the failures of the previous checkpoint's evaluation
+  dagger: specs/recovery/fridge_smolvla_dagger.yaml    # the previous checkpoint rolled out under the recorder
+recipe: specs/recipes/fridge_loop.yaml                 # the data of each round; needs a `train` split
+training: {mode: finetune_last, steps: 2000, batch_size: 16, backend: gpu_machine, settings: {scratch: ~/revolve_scratch}}
+stop:                            # optional; default: every held-out rollout passes on its first try
+  any:                           # or `all`
+    - {metric: heldout.success_rate, ge: 0.8, for_turns: 2}                       # ge gt le lt; metric: heldout.success_rate[_with_retries]
+    - {metric: heldout.success_rate, plateau: {patience: 1, min_delta: 0.05}}     # no gain of more than min_delta for `patience` turns
+stall_timeout_s: 1800
+```
+
+`training` is what `./revolve train` takes (`mode`, `base`, `steps`, `batch_size`, `backend`, `settings`, `save_every`). The loop
+supplies the dataset, `--prev` (the previous checkpoint) and `--val-dataset` (the round's `val` split, when it has one).
+
+## The loop
+
+| Turn | Steps |
+|---|---|
+| 0 | `datagen` (its converter makes `datasets/train`), `train`, `eval_heldout`, `eval_mined` |
+| k | `recover` (phase-wise recovery, `collect` + `run`, on turn k-1's evaluation), `dagger` (`recover live`, turn k-1's checkpoint), `recipe` (`materialise`), `dataset` (`convert --selection --split train` and `val`), `train` (mode as configured, from turn k-1's checkpoint), `eval_heldout`, `eval_mined` |
+
+`eval_heldout` evaluates the new checkpoint on the `eval.heldout` sets, `eval_mined` on the spec's other sets (what the recovery and
+the recipe's `rollouts` source read). A step with nothing to do is skipped: no `recovery.phases` / `recovery.dagger`, `eval_mined`
+when no turn follows or nothing reads it. After each turn's `eval_heldout` the `stop` conditions are checked (stop reason
+`condition`, the met ones in `stop_condition`), then `max_turns` (`max_turns`).
+
+Each turn's runs get their own paths (`runs/<exp>/turn_<k>/`): the specs below are the templates with the runs bound in
+(`manager/bind.py`; written to `turn_<k>/specs/`), the evaluation is the loop's own (no coupled `recovery:`), the recipe's
+sources point at the previous evaluation, the turn's recovery runs and the datagen run, and its `exclude` is the previous
+evaluation's held-out sets. A turn's dataset is exactly its recipe's selection (whole episodes: the dataset component does not
+cut a bag, so the recipe's `segment` must be `full`): what an earlier round's recovery contributed is in it only through the
+recipe's sources. Held-out data never reaches training: the recipe's `exclude`, the recovery's own guard, and a check of the
+selection (no item under a held-out set or from one of its scenes) that stops the experiment with `heldout_leak`.
 
 ## Outputs
 
 | Output | Where it lands | Read by |
 |---|---|---|
 | Loop state | `runs/<exp>/state.json`, written before each step starts | the manager, when it resumes |
-| Summary | `runs/<exp>/summary.json`: per turn the step states, held-out and probe results, dataset size, final loss; the stop reason | you |
-| Turn data | `runs/<exp>/turn_<k>/`: `data/` or `recovery/`, `dataset/`, `ckpt/`, `eval/heldout/`, `eval/probe/` | the next step |
-| Step records | `runs/<exp>/turn_<k>/steps/<step>_a<n>/`: `job.json`, `status.json`, `result.json`, `stdout.log`, `container.log` | you |
-| Log | `runs/<exp>/manager.log` | you |
-
-The loop stops when every held-out seed passes every phase on the first try, or after `max_turns`. Episodes from
-held-out seeds never reach training: a leak stops the experiment with `heldout_leak`.
+| Summary | `runs/<exp>/summary.json`: per turn the step states, held-out and mined results and success rates, dataset size, final loss; the stop reason | you |
+| Turn data | `runs/<exp>/datagen/`, `turn_<k>/{specs,recovery_phases,recovery_dagger,recipe,dataset,dataset_val,ckpt,eval}/` | the next step |
+| Step records | `runs/<exp>/turn_<k>/steps/<step>_a<n>/`: `job.json`, `status.json`, `result.json`, `stdout.log`, `wrapper.log` | you |
+| Log, pid | `runs/<exp>/manager.log`, `manager.pid` | you |
 
 ## Run
 
 ```
-./revolve build manager       # the revolve-manager image: python:3.12-slim plus requirements.txt
+./revolve run fridge_panda_v2 --dry-run [--turns N]   # the steps and commands of the first N turns (default 2); nothing started
+./revolve run fridge_panda_v2          # the manager in the background; log runs/fridge_panda_v2/manager.log
+./revolve status fridge_panda_v2       # steps, held-out and mined success rates, the running step's progress (training step / loss)
+./revolve resume fridge_panda_v2 [--accept-spec-change]    # after a crash, a stop or a failed step
+./revolve stop fridge_panda_v2         # stops the manager and cancels the running step (it resumes later)
 ```
 
-Nothing else runs today. The removed commands were `./revolve run <exp>`, `status <exp>`, `resume <exp>` and
-`stop <exp>`.
+The manager is a host process in the repo's venv (`python -m manager.loop`), not a container: the steps start the simulators and
+jobs through Docker themselves (`./revolve datagen` etc.), so it needs no image of its own. Each step is a `revolve_common.wrapper`
+process in a session of its own that outlives the manager: a restarted manager (`resume`) re-attaches to it, or reads its
+`result.json`. The manager reads the wrapper's `status.json` (progress and last line, what its `/status` serves). A step with
+no progress line and no new file under its output for `stall_timeout_s` is cancelled; a failed or stalled step is retried
+once (the components resume from their state), then the experiment stops as `failed`. A GPU in a broken state (`nvidia-smi`
+shows `ERR!`) stops it as `gpu_unhealthy` before the step: `resume` after a reboot. An edited experiment or component spec is refused on
+`resume` (`--accept-spec-change` takes it; the done steps are kept).
 
 ## Test
 
 ```
-./revolve test manager        # unit tests (tests/) and the stub loop (tests/integration/)
+./revolve test manager        # unit tests (tests/) and the loop against stub steps (tests/integration/, about 1.5 min)
 ```
 
-On main the unit tests fail: 9 failed and 3 errors out of 13, on the missing `specs.load_experiment` and
-`specs/experiments/fridge_mini.yaml`. The stub loop needs the `revolve-manager` image and the same missing pieces.
+No Docker, GPU or simulator: the stub steps (`tests/integration/stub_steps.py`, `REVOLVE_STUB=<script.json>`) write the files the
+manager reads, the manager, wrappers, status files, stall kill, retry, stop and kill + resume are real. `test_bind.py` loads each
+bound spec with its component's own loader.
 
 ## Files
 
-- `src/manager/plan.py`: the loop as data (which step is next, its inputs, the stop rule), no Docker.
-- `src/manager/loop.py`: runs the steps in containers, polls their `/status`, handles stalls, retries and resume.
-- `src/manager/steps.py`: one step inside its container.
-- `src/manager/cli.py`: the host side of the removed `run`, `resume`, `status` and `stop` commands.
+- `src/manager/plan.py`: the loop as data (which step is next, its commands, the stop rule, what a step produced), no process.
+- `src/manager/bind.py`: a turn's component specs, the templates with the loop's runs bound in.
+- `src/manager/loop.py`: starts and watches the step processes, stalls, retries, resume.
+- `src/manager/steps.py`: one step's process: writes its specs, runs its commands.
+- `src/manager/cli.py`: the host side of `run`, `resume`, `status` and `stop`.

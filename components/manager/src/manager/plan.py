@@ -205,7 +205,7 @@ def step_params(state, k, step, exp, paths):
     if step == "dataset":
         selection = paths.recipe(k) / "selection.json"
         doc = read(selection) or {"splits": {}}
-        check_selection(doc, [paths.eval(k - 1) / s for s in exp.eval.heldout])
+        check_selection(doc, [paths.eval(k - 1) / s for s in bind.heldout_sets(exp)])
         splits = [s for s in ("train", "val") if s == "train" or doc["splits"].get(s)]
         return dict(commands=[cmd("dataset", "convert", "--selection", selection, "--split", s, "--turn", k, "--out",
                                   paths.dataset(k, s)) for s in splits],
@@ -220,8 +220,10 @@ def step_params(state, k, step, exp, paths):
     if step in ("eval_heldout", "eval_mined"):
         sets = exp.eval.heldout if step == "eval_heldout" else bind.mined_sets(exp)
         spec = paths.eval_spec(k)
-        return dict(specs={str(spec): bind.evaluate(exp, paths, k)}, sets=sets, out=str(paths.eval(k)),
-                    commands=[cmd("evaluate", spec, "all", *[a for s in sets for a in ("--set", s)])], watch=str(paths.eval(k)))
+        unseen = [s for s in bind.heldout_sets(exp) if s not in sets] if step == "eval_heldout" else []
+        return dict(specs={str(spec): bind.evaluate(exp, paths, k)}, sets=sets, out=str(paths.eval(k)), watch=str(paths.eval(k)),
+                    commands=[cmd("evaluate", spec, "all", *[a for s in sets for a in ("--set", s)]),
+                              *([cmd("evaluate", spec, "sample", *[a for s in unseen for a in ("--set", s)])] if unseen else [])])
     raise ValueError(step)
 
 

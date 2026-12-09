@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
@@ -196,6 +197,36 @@ def test_dataset_converts_the_selections_splits(exp, paths):
     st = P.new_state(exp, SPEC)
     st["turns"].append(P.new_turn(1))
     selection(paths, 1)
+@pytest.fixture
+def ood_exp(tmp_path):
+    """The evaluation has a second held-out set, `ood`, that the success rate is not taken on."""
+    d = yaml.safe_load((REPO / specs.load_experiment(SPEC).eval.spec).read_text())
+    d["sets"]["ood"] = dict(d["sets"]["heldout"], pool={"initial": [800, 809]}, count=5)
+    spec = tmp_path / "eval.yaml"
+    spec.write_text(yaml.safe_dump(d))
+    return experiment(eval=specs.EvalRef(spec=str(spec), heldout=["heldout"]))
+
+
+def test_every_heldout_set_is_kept_out_and_none_is_mined(ood_exp, paths):
+    from manager import bind
+    assert bind.heldout_sets(ood_exp) == ["heldout", "ood"] and bind.mined_sets(ood_exp) == ["train"]
+    assert bind.recipe(ood_exp, paths, 1)["exclude"] == [str(paths.eval(0) / s) for s in ("heldout", "ood")]
+    st = P.new_state(ood_exp, SPEC)
+    heldout = P.step_params(st, 0, "eval_heldout", ood_exp, paths)
+    assert heldout["sets"] == ["heldout"] and heldout["commands"] == [                    # the rate on `heldout`; `ood` is only sampled
+        P.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout"), P.cmd("evaluate", paths.eval_spec(0), "sample", "--set", "ood")]
+    assert P.step_params(st, 0, "eval_mined", ood_exp, paths)["sets"] == ["train"]
+    st["turns"].append(P.new_turn(1))
+    ood = paths.eval(0) / "ood"
+    (ood / "scene_800").mkdir(parents=True)
+    selection(paths, 1, episode_dir=str(ood / "scene_800" / "episode_0"))
+    with pytest.raises(P.HeldoutLeak, match="held-out"):
+        P.step_params(st, 1, "dataset", ood_exp, paths)
+    selection(paths, 1, config_seed=800)
+    with pytest.raises(P.HeldoutLeak, match="seed 800"):
+        P.step_params(st, 1, "dataset", ood_exp, paths)
+
+
     p = P.step_params(st, 1, "dataset", exp, paths)
     sel = str(paths.recipe(1) / "selection.json")
     assert p["splits"] == ["train", "val"] and p["commands"] == [

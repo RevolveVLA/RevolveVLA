@@ -6,7 +6,7 @@ writes them as yaml before the step's commands run. Paths are repo-relative, as 
   evaluate   train = the datagen spec above, ckpt = turn k's checkpoint, out = turn_k/eval; no coupled `recovery:` (the loop's own steps)
   phases     from.eval = turn k-1's evaluation run, out = turn_k/recovery_phases
   dagger     from.eval = turn k-1's evaluation spec (its checkpoint is the policy rolled out), out = turn_k/recovery_dagger
-  recipe     each source's run (manifest) = the loop's, exclude = turn k-1's held-out sets, out = turn_k/recipe
+  recipe     each source's run (manifest) = the loop's, exclude = turn k-1's held-out sets (all of the evaluation's), out = turn_k/recipe
 """
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def recipe(exp, paths, k) -> dict:
             src["run"] = ref(paths.eval(k - 1))
         elif src["plugin"] == "recovery":
             src["run"] = ref(runs[src["kind"]])
-    return {**d, "exclude": [ref(paths.eval(k - 1) / s) for s in exp.eval.heldout], "out": ref(paths.recipe(k))}
+    return {**d, "exclude": [ref(paths.eval(k - 1) / s) for s in heldout_sets(exp)], "out": ref(paths.recipe(k))}
 
 
 def reads_rollouts(exp) -> bool:
@@ -67,6 +67,14 @@ def reads_rollouts(exp) -> bool:
     return any(s["plugin"] == "rollouts" for s in load(exp.recipe)["sources"].values())
 
 
+def heldout_sets(exp) -> list[str]:
+    """Every evaluation set that is kept unseen (kind heldout), the ones the success rate is not taken on included."""
+    sets = load(exp.eval.spec)["sets"]
+    return [n for n, d in sets.items() if "from" not in d and d.get("kind", "heldout") == "heldout"]
+
+
 def mined_sets(exp) -> list[str]:
-    """The evaluation's sets that are not held out: what the recovery and the recipe's rollouts source read."""
-    return [n for n in load(exp.eval.spec)["sets"] if n not in exp.eval.heldout]
+    """The evaluation's sets that may be trained on (a training split's, or kind sampled): what the recovery and the recipe's
+    rollouts source read."""
+    held = heldout_sets(exp)
+    return [n for n in load(exp.eval.spec)["sets"] if n not in held]

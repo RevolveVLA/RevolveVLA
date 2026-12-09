@@ -220,17 +220,17 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None, poll_s=5.0) -> int:
-    """`./revolve train`: start_train, relay its /status progress as PROGRESS lines, finish. SIGTERM stops the job (exit 143)."""
+    """`./revolve train`: start_train, relay its /status progress as PROGRESS lines, finish. SIGTERM, also while the job starts, stops
+    the job (exit 143)."""
     a = parser().parse_args(argv)
-    job = start_train(a.dataset, a.out, mode=a.mode, base=a.base, prev=a.prev, steps=a.steps, batch_size=a.batch_size,
-                      backend=a.backend, settings=json.loads(a.settings), save_every=a.save_every,
-                      val_dataset=a.val_dataset)
 
     def cancelled(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, cancelled)
-    last = None
+    job, last = None, None
     try:
+        job = start_train(a.dataset, a.out, mode=a.mode, base=a.base, prev=a.prev, steps=a.steps, batch_size=a.batch_size,
+                          backend=a.backend, settings=json.loads(a.settings), save_every=a.save_every, val_dataset=a.val_dataset)
         while True:
             job.container.reload()
             s = J.read_status(job.dir)
@@ -242,8 +242,8 @@ def main(argv=None, poll_s=5.0) -> int:
                 break
             time.sleep(poll_s)
     except KeyboardInterrupt:
-        res = stop(job)
-        print(f"train: cancelled after {res['wall_s']} s", flush=True)
+        wall = stop(job)["wall_s"] if job else 0
+        print(f"train: cancelled after {wall} s", flush=True)
         return 143
     res = finish(job)
     print(f"train: exit {res['exit']}, {res['wall_s']} s", flush=True)

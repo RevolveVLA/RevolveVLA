@@ -416,10 +416,11 @@ class FakeJob:
 def run_main(monkeypatch, tmp_path, job, argv, finished=0):
     import launch as L
     seen = {}
-    monkeypatch.setattr(L, "start_train", lambda *a, **kw: seen.update(args=a, kw=kw) or job)
+    seen["order"] = order = []
+    monkeypatch.setattr(L, "start_train", lambda *a, **kw: order.append("start_train") or seen.update(args=a, kw=kw) or job)
     monkeypatch.setattr(L, "finish", lambda j: dict(exit=finished, wall_s=1.0, result=None, dir=j.dir))
     monkeypatch.setattr(L, "stop", lambda j: (j.container.stop(), dict(exit=None, wall_s=2.0, result=None, dir=j.dir))[1])
-    monkeypatch.setattr(L.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(L.signal, "signal", lambda *a: order.append("signal"))
     return L.main(argv, poll_s=0), seen
 
 
@@ -444,3 +445,13 @@ def test_train_cli_failed_job_and_cancel(monkeypatch, tmp_path, capsys):
     job.container.reload = lambda: (_ for _ in ()).throw(KeyboardInterrupt)       # the SIGTERM handler's exception
     rc, _ = run_main(monkeypatch, tmp_path, job, ["d", "--out", "o", "--steps", "1", "--batch-size", "1"])
     assert rc == 143 and job.stopped and "cancelled" in capsys.readouterr().out
+
+
+def test_train_cli_handles_sigterm_before_the_job_starts(monkeypatch, tmp_path, capsys):
+    import launch as L
+    rc, seen = run_main(monkeypatch, tmp_path, FakeJob(tmp_path, ["exited"], {}), ["d", "--out", "o", "--steps", "1", "--batch-size", "1"])
+    assert seen["order"] == ["signal", "start_train"]                      # the handler first: a SIGTERM while the job starts is caught
+    monkeypatch.setattr(L, "start_train", lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt))      # ... and no job to stop
+    monkeypatch.setattr(L, "stop", lambda j: pytest.fail("no job to stop"))
+    assert L.main(["d", "--out", "o", "--steps", "1", "--batch-size", "1"], poll_s=0) == 143
+    assert "cancelled" in capsys.readouterr().out

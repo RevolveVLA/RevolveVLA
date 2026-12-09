@@ -42,12 +42,13 @@
   ./revolve status <experiment>      the steps, held-out success rates and live progress of a loop
   ./revolve stop <experiment>        stop the manager and cancel its running step
   ./revolve validate [spec.yaml ...] [--robot R] [--no-assets]   load and validate specs (default: every scene,
-                                     robot, task and experiment under specs/, and tasks/sanity.yaml; or scene instance files,
+                                     robot, task and experiment under specs/, and tasks/sanity.yaml; an experiment's bound specs also
+                                     go through the components' loaders; or scene instance files,
                                      components/simulator/README.md), against the model SDFs in the scene's asset
                                      search path; a robot with its Rosetta contract (specs/robots/<r>/contract.yaml:
                                      topics vs the simulator's record.yaml, joints vs its controllers);
                                      --robot: also check the tasks and the scenes' robot_start with robot R;
-                                     --no-assets: names and syntax only (no asset files read)
+                                     --no-assets: names and syntax only (no asset files read, no component loader)
 
 Python: the repo's .venv (git-ignored; see common/README.md), with the host's PYTHONPATH (ROS) dropped.
 """
@@ -75,6 +76,13 @@ def reexec_in_venv():
 def not_implemented(what):
     print(f"revolve {what}: not implemented")
     return 2
+
+
+def manager_check(experiment):
+    """What the components' loaders say about the specs the loop runs (manager/check.py): error lines."""
+    sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
+    from manager import check
+    return check.bound(experiment)
 
 
 def cmd_validate(a):
@@ -118,6 +126,8 @@ def cmd_validate(a):
                     raise specs.SpecError("\n".join([f"{p.parent / specs.CONTRACT_FILE}: invalid", *errs]))
                 print(f"OK {p}: robot {r.name}, poses {', '.join(r.poses)}, contract {specs.CONTRACT_FILE}")
             elif isinstance(r, specs.Experiment):
+                if not a.no_assets and (errs := manager_check(r)):
+                    raise specs.SpecError("\n".join([f"{p}: experiment invalid", *(f"  {x}" for x in errs)]))
                 print(f"OK {p}: experiment {r.name}, max_turns {r.max_turns}, training {r.training.mode} on {r.training.backend}, "
                       f"stop {r.stop.mode} of {len(r.stop.conditions)}")
             else:

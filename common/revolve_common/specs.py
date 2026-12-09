@@ -807,6 +807,8 @@ def check_experiment(exp, repo):
     for n, src in (raw["recipe"].get("sources") or {}).items():
         if src.get("plugin") == "recovery" and not made.get(src.get("kind")):
             errs.append(f"recipe: source {n!r} needs `kind: phase` or `dagger`, with the matching `recovery:` spec")
+        if src.get("segment", "full") != "full":
+            errs.append(f"recipe: source {n!r}: segment {src['segment']!r}, but the dataset converts whole episodes (`segment: full`)")
     return errs
 
 

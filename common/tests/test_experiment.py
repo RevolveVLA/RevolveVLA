@@ -89,6 +89,16 @@ def test_every_problem_is_listed(exp):
     assert "eval.heldout" in str(e.value) and "source 'dagger'" in str(e.value)
 
 
+def test_a_recipe_source_cut_to_a_segment_is_refused(exp, tmp_path):
+    d = yaml.safe_load((REPO / "specs" / "recipes" / "fridge_loop.yaml").read_text())
+    d["sources"]["dagger"]["segment"] = "interventions"
+    bad = tmp_path / "recipe.yaml"
+    bad.write_text(yaml.safe_dump(d))
+    edit(exp, lambda x: x.update(recipe=str(bad)))
+    with pytest.raises(specs.SpecError, match="source 'dagger': segment 'interventions', but the dataset converts whole episodes"):
+        load(exp)
+
+
 def test_datagen_needs_a_converter_and_a_train_split(exp, tmp_path):
     bad = tmp_path / "datagen.yaml"
     d = yaml.safe_load((REPO / "specs" / "datagen" / "fridge_panda_v2.yaml").read_text())

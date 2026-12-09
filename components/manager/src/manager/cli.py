@@ -21,6 +21,7 @@ from pathlib import Path
 from revolve_common import specs
 from revolve_common import stop as S
 
+from . import check
 from . import loop as L
 from . import plan as P
 
@@ -51,9 +52,17 @@ def manager_pid(paths):
     return pid if pid and L.alive(pid, "manager.loop") else None
 
 
-def start(arg, resume, accept_spec_change=False):
+def load(arg):
+    """The experiment of `arg`, its bound specs checked by the components' loaders (SystemExit with every problem)."""
     spec = spec_of(arg)
     e = specs.load_experiment(spec)
+    if errs := check.bound(e):
+        raise SystemExit("\n".join([f"{spec}: a component refuses the specs of the loop", *(f"  {x}" for x in errs)]))
+    return spec, e
+
+
+def start(arg, resume, accept_spec_change=False):
+    spec, e = load(arg)
     paths = P.Paths(REPO / "runs" / e.name)
     have = (paths.exp / "state.json").is_file()
     if resume and not have:
@@ -115,8 +124,7 @@ def commands_of(params):
 
 def dry_run(arg, turns):
     """The steps and commands of the first `turns` turns, as the loop would run them (outputs a step makes are assumed)."""
-    spec = spec_of(arg)
-    e = specs.load_experiment(spec)
+    spec, e = load(arg)
     paths = P.Paths(REPO / "runs" / e.name)
     st = P.new_state(e, spec)
     print(f"{e.name}: max_turns {e.max_turns}, stop {e.stop.mode} of " + "; ".join(S.text(c) for c in e.stop.conditions))

@@ -1,0 +1,44 @@
+"""check.bound: the components' own loaders on the specs the loop binds, so a spec a component refuses is found before any run."""
+import sys
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
+from manager import check  # noqa: E402
+
+from revolve_common import specs  # noqa: E402
+
+EXP = specs.load_experiment(REPO / "specs" / "experiments" / "fridge_panda_v2.yaml")
+
+
+def edited(tmp_path, template, fn):
+    d = yaml.safe_load((REPO / template).read_text())
+    fn(d)
+    p = tmp_path / Path(template).name
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+    return str(p)
+
+
+def test_the_example_is_accepted():
+    assert check.bound(EXP) == []
+
+
+def test_an_eval_set_that_overlaps_the_training_pool_is_refused(tmp_path):
+    ev = edited(tmp_path, EXP.eval.spec, lambda d: d["sets"]["heldout"].update(pool={"initial": [0, 29]}))
+    errs = check.bound(EXP.model_copy(update={"eval": specs.EvalRef(spec=ev, heldout=["heldout"])}))
+    assert errs[0].startswith("eval: ") and "overlap" in errs[0]          # the dagger run loads the evaluation too
+
+
+def test_a_recipe_key_the_recipe_does_not_know_is_refused(tmp_path):
+    recipe = edited(tmp_path, EXP.recipe, lambda d: d.update(shuffle=True))
+    errs = check.bound(EXP.model_copy(update={"recipe": recipe}))
+    assert len(errs) == 1 and errs[0].startswith("recipe: ") and "shuffle" in errs[0]
+
+
+def test_every_component_is_asked(tmp_path):
+    recipe = edited(tmp_path, EXP.recipe, lambda d: d.update(shuffle=True))
+    phases = edited(tmp_path, EXP.recovery.phases, lambda d: d.update(colour="red"))
+    errs = check.bound(EXP.model_copy(update={"recipe": recipe, "recovery": specs.Recovery(phases=phases, dagger=EXP.recovery.dagger)}))
+    assert sorted(e.split(":")[0] for e in errs) == ["recipe", "recovery.phases"]

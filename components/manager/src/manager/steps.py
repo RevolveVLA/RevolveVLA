@@ -1,6 +1,6 @@
 """One loop step in its own process, run by revolve_common.wrapper (which keeps status.json / result.json and cancels on SIGTERM):
 
-  python -m revolve_common.wrapper --job-dir <step dir> --port 0 -- python -m manager.steps <step dir>
+  python -m revolve_common.wrapper --job-dir <step dir> --no-http -- python -m manager.steps <step dir>
 
 job.json params (plan.step_params): `specs` ({path: document}, written as yaml first, also under the stub) and `commands` (argv lists run in order,
 the first failure ends the step with its exit code). Their PROGRESS lines feed the wrapper's status. SIGTERM reaches the

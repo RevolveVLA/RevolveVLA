@@ -35,6 +35,7 @@ from . import plan as P
 REPO = P.REPO
 FAILED = ("failed", "stalled", "cancelled", "lost")
 
+GRACE_S = 60.0          # a cancelled step's commands get this long to stop their containers (training waits 20 s for one) before SIGKILL
 
 def say(msg):
     print(f"{time.strftime('%H:%M:%S')} manager: {msg}", flush=True)
@@ -59,17 +60,43 @@ def alive(pid, marker):
         return False
 
 
-def stop_step(att, grace_s=30.0):
-    """Cancel through the wrapper (SIGTERM: it cancels the commands), then SIGKILL its group when it is still there."""
-    pid, marker = att.get("pid"), att["job_dir"]
-    if not alive(pid, marker):
-        return
-    os.kill(pid, signal.SIGTERM)
-    end = time.time() + grace_s
-    while alive(pid, marker) and time.time() < end:
-        time.sleep(0.2)
-    if alive(pid, marker):
-        os.killpg(pid, signal.SIGKILL)
+def pids_with(marker):
+    """The live processes (not this one) whose command line holds `marker`."""
+    return [pid for pid in map(int, filter(str.isdigit, os.listdir("/proc"))) if pid != os.getpid() and alive(pid, marker)]
+
+
+def wrapper_of(job_dir):
+    """The pid of the step's wrapper, found by its command line: the job dir names it even when the manager died before saving the pid."""
+    return next(iter(pids_with(f"revolve_common.wrapper\0--job-dir\0{job_dir}\0")), None)
+
+
+def spawn(job_dir, grace_s=None):
+    """The step's wrapper, in a session of its own (it outlives the manager), without an HTTP server. Its commands get `grace_s`
+    (default GRACE_S) to stop after a cancel."""
+    grace_s = grace_s or GRACE_S
+    with open(Path(job_dir) / "wrapper.log", "ab") as log:
+        return subprocess.Popen([sys.executable, "-m", "revolve_common.wrapper", "--job-dir", str(job_dir), "--no-http",
+                                 "--grace-s", str(grace_s)], cwd=REPO, env=env(), stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+
+
+def stop_step(att, grace_s=None):
+    """Cancel a step: SIGTERM to its wrapper, which cancels the commands and kills them after its grace; the manager waits a little
+    longer (`grace_s`, default GRACE_S + 15), then whatever of the step is left (the wrapper's group, and the step's own: the wrapper
+    starts it in a session of its own) gets SIGKILL."""
+    grace_s = grace_s or GRACE_S + 15
+    jd = att["job_dir"]
+    pid = att.get("pid") or wrapper_of(jd)
+    if alive(pid, jd):
+        os.kill(pid, signal.SIGTERM)
+        end = time.time() + grace_s
+        while alive(pid, jd) and time.time() < end:
+            time.sleep(0.2)
+    for left in pids_with(jd):
+        try:
+            os.killpg(os.getpgid(left), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def newest(watch, depth=4):
@@ -196,10 +223,7 @@ class Manager:
         s["attempts"].append(att)
         s["state"] = "running"
         self.save()                                   # before the process exists: a resume finds it or relaunches
-        with open(jd / "wrapper.log", "ab") as log:
-            proc = subprocess.Popen([sys.executable, "-m", "revolve_common.wrapper", "--job-dir", str(jd), "--host", "127.0.0.1",
-                                     "--port", "0", "--linger-s", "0"], cwd=REPO, env=env(), stdout=log, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+        proc = spawn(jd)
         self.procs[proc.pid] = proc
         att["pid"] = proc.pid
         self.save()
@@ -208,7 +232,10 @@ class Manager:
 
     def running(self, att):
         proc = self.procs.get(att["pid"])
-        return proc.poll() is None if proc else alive(att["pid"], att["job_dir"])
+        if proc:
+            return proc.poll() is None
+        att["pid"] = att["pid"] or wrapper_of(att["job_dir"])         # a crash between Popen and the pid's save
+        return alive(att["pid"], att["job_dir"])
 
     def watch(self, att, step=None):
         jd, name = Path(att["job_dir"]), Path(att["job_dir"]).name

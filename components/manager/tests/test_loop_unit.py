@@ -288,6 +288,42 @@ def test_a_changed_spec_is_refused_until_accepted(tmp_path, monkeypatch):
         new = P.read(paths.exp / "state.json")
         assert new["spec_sha256"] == P.spec_hash(spec, specs.load_experiment(spec)) and new["spec_changes"][0]["old"] == st["spec_sha256"]
         assert new["turns"][0]["steps"]["datagen"]["state"] == "done"
+
+
+def test_a_resume_gives_a_failed_step_two_new_attempts(manager, monkeypatch):
+    s = manager.state["turns"][0]["steps"]["datagen"]
+    s.update(state="failed", attempts=[dict(n=0, state="failed"), dict(n=1, state="failed")])
+    launched = []
+
+    def launch(k, step, n, params, s_):
+        att = dict(n=n, state="failed", error="exit 1")
+        s_["attempts"].append(att)
+        launched.append(n)
+        return att
+    monkeypatch.setattr(manager, "launch", launch)
+    monkeypatch.setattr(manager, "save", lambda: None)
+    P.reopen(manager.state, manager.e)
+    manager.run_step(0, "datagen")
+    assert launched == [2, 3] and s["state"] == "failed" and "failed twice" in manager.state["error"]
+
+
+def test_an_unexpected_error_fails_the_experiment_with_it(manager, monkeypatch):
+    monkeypatch.setattr(manager, "save", lambda: None)
+    manager.state.update(status="done", stop_reason="condition", stop_condition="heldout.success_rate ge 1.0")
+    monkeypatch.setattr(L.P, "step_params", lambda *a: (_ for _ in ()).throw(KeyError("manifest")))
+    assert manager.run() == 1
+    st = manager.state
+    assert st["status"] == "failed" and st["stop_reason"] == "error" and "KeyError" in st["error"] and "manifest" in st["error"]
+    assert "stop_condition" not in st                                  # the earlier run's verdict is not carried over
+
+
+def test_a_resume_forgets_the_earlier_stop(manager, monkeypatch):
+    monkeypatch.setattr(manager, "save", lambda: None)
+    manager.state.update(status="done", stop_reason="max_turns", stop_condition="x")
+    seen = []
+    monkeypatch.setattr(L.P, "next_action", lambda st, e: seen.append((st["stop_reason"], "stop_condition" in st)) or ("stop", "failed"))
+    manager.run()
+    assert seen == [(None, False)]
         L.Manager(spec)                                  # accepted: no refusal now
     finally:
         shutil.rmtree(paths.exp, ignore_errors=True)

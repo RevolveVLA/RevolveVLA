@@ -103,14 +103,38 @@ def test_eval_mined_only_when_something_reads_it(exp, tmp_path):
     assert P.next_action(P.new_state(exp, SPEC), exp) == ("run", 0, "datagen")
 
 
-def test_single_turn_failed_and_resumed_step(exp):
+def test_single_turn_and_a_failed_step(exp):
     e = experiment(max_turns=1)
     assert drive(P.new_state(e, SPEC), e, lambda k: 5)[-1] == ("stop", "max_turns")
     st = P.new_state(exp, SPEC)
     st["turns"][0]["steps"]["datagen"]["state"] = "failed"
     assert P.next_action(st, exp) == ("stop", "failed")
-    st["turns"][0]["steps"]["datagen"]["state"] = "running"          # resume: the running step again
-    assert P.next_action(st, exp) == ("run", 0, "datagen")
+
+
+def test_a_resume_tries_failed_steps_again_counting_only_new_attempts(exp):
+    st = P.new_state(exp, SPEC)
+    s = st["turns"][0]["steps"]["datagen"]
+    s.update(state="failed", attempts=[dict(state="failed"), dict(state="failed")])
+    P.reopen(st, exp)
+    assert s["state"] == "pending" and s["since"] == 2 and P.next_action(st, exp) == ("run", 0, "datagen")
+    st["turns"][0]["steps"]["train"].update(state="running")          # a step that was running stays as it is: re-attached
+    P.reopen(st, exp)
+    assert st["turns"][0]["steps"]["train"]["state"] == "running" and "since" not in st["turns"][0]["steps"]["train"]
+
+
+def test_a_raised_max_turns_mines_the_last_turn_again(exp):
+    st = P.new_state(exp, SPEC)
+    e = experiment(max_turns=1, stop={"any": [{"metric": "heldout.success_rate", "ge": 1.0}]})
+    assert drive(st, e, lambda k: 5)[-1] == ("stop", "max_turns")
+    mined = st["turns"][0]["steps"]["eval_mined"]
+    assert mined["state"] == "skipped"
+    P.reopen(st, e)                                                    # nothing changed: the skip holds
+    assert mined["state"] == "skipped"
+    P.reopen(st, exp)                                                  # max_turns 3: a turn follows
+    assert mined["state"] == "pending" and "reason" not in mined and P.next_action(st, exp) == ("run", 0, "eval_mined")
+    st["turns"][0]["steps"]["dagger"] = dict(state="skipped", reason="x")
+    P.reopen(st, exp)
+    assert st["turns"][0]["steps"]["dagger"]["state"] == "pending"      # whatever no longer holds is reopened (dagger is configured)
 
 
 def test_spec_hash_follows_the_component_specs(exp, tmp_path):

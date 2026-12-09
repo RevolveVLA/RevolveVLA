@@ -65,6 +65,21 @@ def new_turn(k):
 
 # ------------------------------------------------------------------ the next action
 def turn_metrics(t):
+def reopen(state, exp):
+    """A resume: a step that failed is tried again, counting only the attempts made from now on (`since`), and a step of the last turn
+    that was skipped for a reason that no longer holds (max_turns raised: a turn follows and mines) is pending again."""
+    for t in state["turns"]:
+        for s in t["steps"].values():
+            if s["state"] == "failed":
+                s.update(state="pending", since=len(s["attempts"]))
+    k = state["turns"][-1]["turn"]
+    for name, s in state["turns"][-1]["steps"].items():
+        if s["state"] == "skipped" and not skip_reason(state, exp, k, name):
+            s["state"] = "pending"
+            s.pop("reason", None)
+
+
+
     return S.turn_metrics(t["steps"]["eval_heldout"]["outputs"])
 
 

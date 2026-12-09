@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from revolve_common import gpu
@@ -136,7 +137,9 @@ class Manager:
 
     def run(self):
         st = self.state
-        st["status"], st["error"] = "running", None
+        st["status"], st["stop_reason"], st["error"] = "running", None, None
+        st.pop("stop_condition", None)
+        P.reopen(st, self.e)
         self.save()
         t = self.e.training
         say(f"experiment {self.e.name}: max_turns {self.e.max_turns}, training {t.mode} on {t.backend}")
@@ -168,6 +171,10 @@ class Manager:
                 if s["state"] == "running":
                     s["state"] = "pending"             # not a failure: resume relaunches it
             say(f"stop: gpu_unhealthy ({e}); ./revolve resume {self.e.name} once the GPU is healthy")
+        except Exception as e:                         # a bug or an unreadable file: failed with the error, never left `running`
+            st.update(status="failed", stop_reason="error", error=f"{type(e).__name__}: {e}")
+            traceback.print_exc()
+            say(f"stop: error ({st['error']})")
         self.save()
         return 0 if st["status"] == "done" else 1
 
@@ -188,7 +195,7 @@ class Manager:
         while True:
             att = s["attempts"][-1] if s["attempts"] else None
             if att is None or att["state"] != "running":
-                failed = [a for a in s["attempts"] if a["state"] in FAILED]
+                failed = [a for a in s["attempts"][s.get("since", 0):] if a["state"] in FAILED]
                 if len(failed) >= 2:
                     s["state"] = "failed"
                     self.state["error"] = f"turn {k} {step}: failed twice (last: {failed[-1].get('error')})"

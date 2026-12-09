@@ -212,7 +212,8 @@ def step_params(state, k, step, exp, paths):
                     out=str(paths.turn(k)), splits=splits, watch=str(paths.turn(k)))
     if step == "train":
         val = dataset_of(state, k, "val_dataset")
-        argv = ["--out", paths.ckpt(k), "--mode", t.mode, "--base", t.base, "--steps", t.steps, "--batch-size", t.batch_size,
+        mode = "finetune_last" if t.mode == "finetune_recovery_only" and not k else t.mode     # turn 0 has demonstrations only
+        argv = ["--out", paths.ckpt(k), "--mode", mode, "--base", t.base, "--steps", t.steps, "--batch-size", t.batch_size,
                 "--backend", t.backend, "--settings", json.dumps(t.settings),
                 *(["--prev", paths.ckpt(k - 1)] if k else []), *(["--save-every", t.save_every] if t.save_every else []),
                 *(["--val-dataset", val] if val else [])]

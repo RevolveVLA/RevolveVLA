@@ -167,6 +167,18 @@ def test_turn_0_commands(exp, paths):
     assert e["specs"][str(paths.eval_spec(0))]["ckpt"]["path"].endswith("turn_0/ckpt")
 
 
+def test_recovery_only_training_starts_with_the_demonstrations(paths):
+    e = experiment(training=specs.load_experiment(SPEC).training.model_copy(update={"mode": "finetune_recovery_only"}))
+    st = P.new_state(e, SPEC)
+    finish(st, 0, "datagen", dataset="d", val_dataset=None)
+    c = P.step_params(st, 0, "train", e, paths)["commands"][0]
+    assert c[c.index("--mode") + 1] == "finetune_last"                   # turn 0: demonstrations only, nothing to recover from
+    st["turns"].append(P.new_turn(1))
+    finish(st, 1, "dataset", dataset="d", val_dataset=None)
+    c = P.step_params(st, 1, "train", e, paths)["commands"][0]
+    assert c[c.index("--mode") + 1] == "finetune_recovery_only"
+
+
 def test_turn_k_chain(exp, paths):
     st = P.new_state(exp, SPEC)
     st["turns"].append(P.new_turn(1))

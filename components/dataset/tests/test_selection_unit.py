@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import cli_main, no_env_image
-from dataset import cli, labels as L
+from dataset import cli
 from dataset import manifest as M
 
 

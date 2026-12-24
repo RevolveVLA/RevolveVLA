@@ -68,12 +68,12 @@ def of_entry(entry: dict, turn: int, manifest: str) -> dict:
 def of_item(item: dict, split: str, turn: int, selection: str) -> dict:
     """One item of a recipe's selection.json (components/recipe) in `split` -> its labels; LabelError when it cannot be labelled.
     The episode number is the item's own label (datagen's and recovery's sources give it), else the result file's (`episode_<n>.json`);
-    expert and attempt come from the item's own labels."""
+    expert and attempt come from the item's own labels, a null one (a DAgger episode may name no expert) like an absent one."""
     kind, extra = item.get("kind"), item.get("labels")
     if kind not in ITEM_SOURCES:
         raise LabelError(f"source: unknown item kind {kind!r}")
     stem = Path(item["result"]).stem if isinstance(item.get("result"), str) else ""
-    extra = extra if isinstance(extra, dict) else {}
+    extra = {k: v for k, v in extra.items() if v is not None} if isinstance(extra, dict) else {}
     episode = extra["episode"] if "episode" in extra else int(stem[8:]) if stem.startswith("episode_") and stem[8:].isdigit() else None
     d = dict(source=ITEM_SOURCES[kind], seed=item.get("config_seed"), split=split, scene=item.get("scene"), episode=episode,
              expert=extra.get("expert", ""), attempt=extra.get("attempt", -1), turn=turn, manifest=selection)

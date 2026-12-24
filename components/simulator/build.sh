@@ -7,7 +7,8 @@
 #      revolve_sim (components/simulator/ros), into
 #      ThirdParty/ros_gz_ws/install, mounted at /opt/ros_gz_ws.
 # Both install dirs are git-ignored and mounted at the same paths at runtime (absolute install paths). build/ and
-# the ccache dirs persist, so a rebuild only compiles what changed.
+# the ccache dirs persist, so a rebuild only compiles what changed. When the image changed (new apt packages), the CMake
+# caches are dropped first: they hold what the old image had (colcon does not configure again by itself).
 #   build.sh --stamp                        no build: record the current source as what the install was built from
 #                                           (for an install you built by hand; see the stamp below)
 #   build.sh [--clean] [colcon args...]     --clean: remove both build/ install/ log/ first (sources kept);
@@ -47,6 +48,9 @@ colcon_args=(--merge-install --parallel-workers "$(nproc)"
   --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
     -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
   --event-handlers console_direct- console_cohesion- status-)
+image_id=$(docker image inspect "$IMAGE" --format '{{.Id}}')
+# The colcon flag for the workspace $1: its build/ was configured in another image (or it is not known in which).
+reconfigure() { [[ ! -d $1/build || $(cat "$1/build/.revolve_image" 2>/dev/null) == "$image_id" ]] || echo --cmake-clean-cache; }
 run() { docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e CCACHE_MAXSIZE=10G -e MAKEFLAGS "$@"; }
 
 # 1. Kura, without ROS in the environment (BASH_ENV off), so it cannot pick up the Jetty vendors.
@@ -59,8 +63,9 @@ bash /opt/gz_ws/fetch.sh
 [[ -f kura_versions.txt ]] || vcs log -l1 src > kura_versions.txt
 colcon build --base-paths src "$@"
 ccache -s | grep -E "Hits|Misses" || true
-' build "${colcon_args[@]}" "$@"
+' build $(reconfigure "$kura") "${colcon_args[@]}" "$@"
 test -f "$kura/install/setup.bash"
+echo "$image_id" > "$kura/build/.revolve_image"
 echo "kura OK: $kura/install ($(du -sh "$kura/install" | cut -f1)), $(( $(date +%s) - t0 )) s"
 
 # 2. ros_gz + gz_ros2_control on /opt/ros/lyrical, Kura first on every path (the image's BASH_ENV).
@@ -76,7 +81,8 @@ colcon build --base-paths /opt/third_party/ros_gz /opt/third_party/gz_ros2_contr
   /opt/revolve_ros --packages-up-to ros_gz_bridge ros_gz_sim ros_gz_image ros_gz_interfaces gz_ros2_control \
   gz_ros2_control_demos revolve_sim "$@"
 ccache -s | grep -E "Hits|Misses" || true
-' build "${colcon_args[@]}"
+' build $(reconfigure "$ws") "${colcon_args[@]}"
 test -f "$ws/install/setup.bash"
+echo "$image_id" > "$ws/build/.revolve_image"
 echo "$src_hash" > "$ws/install/revolve_sim.source.sha256"
 echo "BUILD OK simulator: $kura/install, $ws/install ($(du -sh "$ws/install" | cut -f1)), $(( $(date +%s) - t0 )) s total"

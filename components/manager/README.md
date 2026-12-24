@@ -54,7 +54,7 @@ Each turn's runs get their own paths (`runs/<exp>/turn_<k>/`): the specs below a
 sources point at the previous evaluation, the turn's recovery runs and the datagen run, and its `exclude` is every held-out set of
 the previous evaluation (also those the success rate is not taken on, which are only sampled). The sets the recovery and the
 recipe's `rollouts` source mine are the evaluation's others (a training split's, or `kind: sampled`). A turn's dataset is exactly its recipe's selection (whole episodes: the dataset component does not
-cut a bag, so the recipe's `segment` must be `full`): what an earlier round's recovery contributed is in it only through the
+cut a bag or take a failed episode, so every recipe source must keep `segment: full` and `passed: true`): what an earlier round's recovery contributed is in it only through the
 recipe's sources. Held-out data never reaches training: the recipe's `exclude`, the recovery's own guard, and a check of the
 selection (no item under a held-out set or from one of its scenes) that stops the experiment with `heldout_leak`.
 

@@ -809,6 +809,8 @@ def check_experiment(exp, repo):
             errs.append(f"recipe: source {n!r} needs `kind: phase` or `dagger`, with the matching `recovery:` spec")
         if src.get("segment", "full") != "full":
             errs.append(f"recipe: source {n!r}: segment {src['segment']!r}, but the dataset converts whole episodes (`segment: full`)")
+        if src.get("passed", True) is not True:
+            errs.append(f"recipe: source {n!r}: passed {src['passed']!r}, but the dataset converts passed episodes only (`passed: true`)")
     return errs
 
 

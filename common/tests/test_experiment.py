@@ -99,6 +99,17 @@ def test_a_recipe_source_cut_to_a_segment_is_refused(exp, tmp_path):
         load(exp)
 
 
+@pytest.mark.parametrize("source, passed", [("base", "any"), ("rollouts", False), ("recovery", "any")])
+def test_a_recipe_source_of_episodes_that_did_not_pass_is_refused(exp, tmp_path, source, passed):
+    d = yaml.safe_load((REPO / "specs" / "recipes" / "fridge_loop.yaml").read_text())
+    d["sources"][source]["passed"] = passed
+    bad = tmp_path / "recipe.yaml"
+    bad.write_text(yaml.safe_dump(d))
+    edit(exp, lambda x: x.update(recipe=str(bad)))
+    with pytest.raises(specs.SpecError, match=f"source '{source}': passed {passed!r}, but the dataset converts passed episodes only"):
+        load(exp)
+
+
 def test_datagen_needs_a_converter_and_a_train_split(exp, tmp_path):
     bad = tmp_path / "datagen.yaml"
     d = yaml.safe_load((REPO / "specs" / "datagen" / "fridge_panda_v2.yaml").read_text())

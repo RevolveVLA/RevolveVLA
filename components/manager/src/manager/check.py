@@ -25,7 +25,8 @@ def write(path, doc):
 
 def bound(exp) -> list[str]:
     """The component specs of turns 0 and 1, loaded by datagen, evaluation, recovery and recipe -> error lines."""
-    sys.path[:0] = [str(REPO / "components" / c / "src") for c in ("datagen", "evaluation", "recovery", "recipe")]
+    sources = [str(REPO / "components" / c / "src") for c in ("datagen", "evaluation", "recovery", "recipe")]
+    sys.path[:0] = [p for p in sources if p not in sys.path]     # once, however many experiments are checked
     from datagen import job
     from datagen.core.errors import DatagenError
     from evaluation.core.spec import load as load_eval

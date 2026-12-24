@@ -25,6 +25,12 @@ def test_the_example_is_accepted():
     assert check.bound(EXP) == []
 
 
+def test_checking_again_does_not_grow_the_import_path():
+    check.bound(EXP)
+    before = list(sys.path)
+    assert check.bound(EXP) == [] and sys.path == before
+
+
 def test_an_eval_set_that_overlaps_the_training_pool_is_refused(tmp_path):
     ev = edited(tmp_path, EXP.eval.spec, lambda d: d["sets"]["heldout"].update(pool={"initial": [0, 29]}))
     errs = check.bound(EXP.model_copy(update={"eval": specs.EvalRef(spec=ev, heldout=["heldout"])}))

@@ -81,7 +81,6 @@ def reopen(state, exp):
             s.pop("reason", None)
 
 
-
 def turn_metrics(t):
     return S.turn_metrics(t["steps"]["eval_heldout"]["outputs"])
 

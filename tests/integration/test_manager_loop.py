@@ -1,4 +1,4 @@
-"""The manager loop against a stub ./revolve (stub_revolve.py, $REVOLVE_CLI): the manager process, the step processes, their commands, the
+"""The manager loop against a stub ./revolve (stub_revolve.py, the manager's `entrypoint`): the manager process, the step processes, their commands, the
 wrapper's status files, stall kill, retry, kill + resume are real; the components' work is scripted. No docker, GPU or simulator. ~1 min."""
 import json
 import os
@@ -34,11 +34,15 @@ def experiment(name, max_turns, script, monkeypatch, stall=6, stop=None):
         shutil.rmtree(REPO / "runs" / name)
     stub = ROOT / f"{name}.stub.json"
     stub.write_text(json.dumps(script))
-    monkeypatch.setenv("REVOLVE_CLI", str(REPO / "tests" / "integration" / "stub_revolve.py"))      # the steps' commands
     monkeypatch.setenv("REVOLVE_STUB", str(stub))
     monkeypatch.setenv("REVOLVE_GPU_PREFLIGHT", "0")
     monkeypatch.setenv("REVOLVE_POLL_S", "0.3")
     return spec
+
+
+def start(arg, resume=False):
+    """./revolve run / resume, the steps running the stub instead of ./revolve."""
+    return cli.start(arg, resume=resume, entrypoint=REPO / "tests" / "integration" / "stub_revolve.py")
 
 
 def state(name):
@@ -90,9 +94,9 @@ def test_three_turns_recovery_kill_resume_stop_condition(monkeypatch, capsys, cl
     name = "mt_loop"
     cleanup.append(name)
     spec = experiment(name, 4, dict(durations={"t1/train": 6}, passed={"0": 2, "1": 5, "2": 10}), monkeypatch)
-    assert cli.start(str(spec), resume=False) == 0
+    assert start(str(spec)) == 0
     with pytest.raises(SystemExit):
-        cli.start(str(spec), resume=False)              # one manager per experiment
+        start(str(spec))              # one manager per experiment
 
     def t1_training(st):
         a = st["turns"][1]["steps"]["train"]["attempts"] if len(st["turns"]) > 1 else []
@@ -108,7 +112,7 @@ def test_three_turns_recovery_kill_resume_stop_condition(monkeypatch, capsys, cl
     os.kill(cli.manager_pid(loop.P.Paths(REPO / "runs" / name)), signal.SIGKILL)   # the manager dies mid-job; the step keeps running
     time.sleep(1)
     assert loop.is_wrapper(pid, att["job_dir"]) and cli.manager_pid(loop.P.Paths(REPO / "runs" / name)) is None
-    assert cli.start(name, resume=True) == 0
+    assert start(name, resume=True) == 0
     st = wait(finished, name)
     log = log_of(name)
     assert st["status"] == "done" and st["stop_reason"] == "condition", log[-3000:]
@@ -143,7 +147,7 @@ def test_stall_kill_retry_and_max_turns(monkeypatch, cleanup):
     name = "mt_stall"
     cleanup.append(name)
     spec = experiment(name, 2, dict(hang={"t0/train": 1}, fail={"t1/recipe": 1}), monkeypatch, stall=4)
-    assert cli.start(str(spec), resume=False) == 0
+    assert start(str(spec)) == 0
     st = wait(finished, name)
     assert st["status"] == "done" and st["stop_reason"] == "max_turns", log_of(name)[-3000:]
     tr = st["turns"][0]["steps"]["train"]["attempts"]
@@ -158,7 +162,7 @@ def test_failed_twice_stops_with_error_and_a_resume_tries_again(monkeypatch, cle
     name = "mt_fail"
     cleanup.append(name)
     spec = experiment(name, 1, dict(fail={"t0/train": 2}), monkeypatch)
-    assert cli.start(str(spec), resume=False) == 0
+    assert start(str(spec)) == 0
     st = wait(finished, name)
     assert st["status"] == "failed" and st["stop_reason"] == "failed"
     assert [a["state"] for a in st["turns"][0]["steps"]["train"]["attempts"]] == ["failed", "failed"]
@@ -167,7 +171,7 @@ def test_failed_twice_stops_with_error_and_a_resume_tries_again(monkeypatch, cle
     assert st["turns"][0]["steps"]["eval_heldout"]["state"] == "pending"
     assert [c["step"] for c in calls(name)].count("train") == 2
     (ROOT / f"{name}.stub.json").write_text("{}")                        # the cause is gone: a resume tries the step again
-    assert cli.start(name, resume=True) == 0
+    assert start(name, resume=True) == 0
     st = wait(lambda s: finished(s) and s["status"] == "done", name)
     assert st["stop_reason"] == "max_turns" and st["error"] is None and st["turns"][0]["steps"]["train"]["state"] == "done"
     assert [a["state"] for a in st["turns"][0]["steps"]["train"]["attempts"]] == ["failed", "failed", "succeeded"]
@@ -177,7 +181,7 @@ def test_heldout_never_trains(monkeypatch, cleanup):
     name = "mt_leak"
     cleanup.append(name)
     spec = experiment(name, 3, dict(leak={"1": True}), monkeypatch)
-    assert cli.start(str(spec), resume=False) == 0
+    assert start(str(spec)) == 0
     st = wait(finished, name)
     assert st["status"] == "failed" and st["stop_reason"] == "heldout_leak", log_of(name)[-2000:]
     assert "under a held-out set" in st["error"]
@@ -190,7 +194,7 @@ def test_stop_by_a_plateau_rule(monkeypatch, cleanup):
     cleanup.append(name)
     stop = {"any": [{"metric": "heldout.success_rate", "plateau": {"patience": 1, "min_delta": 0.05}}]}
     spec = experiment(name, 5, dict(passed={"0": 3, "1": 6, "2": 6}), monkeypatch, stop=stop)
-    assert cli.start(str(spec), resume=False) == 0
+    assert start(str(spec)) == 0
     st = wait(finished, name)
     assert st["status"] == "done" and st["stop_reason"] == "condition" and len(st["turns"]) == 3, log_of(name)[-2000:]
     assert st["stop_condition"].startswith("heldout.success_rate plateau (patience 1, min_delta 0.05)")
@@ -200,7 +204,7 @@ def test_stop_cancels_the_running_step(monkeypatch, cleanup):
     name = "mt_stop"
     cleanup.append(name)
     spec = experiment(name, 2, dict(durations={"t0/datagen": 60}), monkeypatch)
-    assert cli.start(str(spec), resume=False) == 0
+    assert start(str(spec)) == 0
     st = wait(lambda s: s["turns"][0]["steps"]["datagen"]["attempts"] and s["turns"][0]["steps"]["datagen"]["attempts"][0]["pid"], name)
     att = st["turns"][0]["steps"]["datagen"]["attempts"][0]
     assert cli.stop(name) == 0

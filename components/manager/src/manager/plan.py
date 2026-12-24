@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -125,7 +124,10 @@ def next_action(state, exp):
 
 # ------------------------------------------------------------------ paths and inputs
 class Paths:
-    def __init__(self, exp_dir):
+    """Where an experiment's files are, and the `entrypoint` its steps run (./revolve; the integration tests pass a stub)."""
+
+    def __init__(self, exp_dir, entrypoint=REPO / "revolve"):
+        self.entrypoint = Path(entrypoint)
         self.exp = Path(exp_dir)
         self.specs = self.exp / "specs"
         self.datagen_spec = self.specs / "datagen.yaml"
@@ -158,10 +160,9 @@ class Paths:
     def step_dir(self, k, step, n):
         return self.turn(k) / "steps" / f"{step}_a{n}"
 
-
-def cmd(*args):
-    """A component command: ./revolve <args> in this interpreter (the repo's venv). $REVOLVE_CLI: another entrypoint."""
-    return [sys.executable, os.environ.get("REVOLVE_CLI", str(REPO / "revolve")), *map(str, args)]
+    def cmd(self, *args):
+        """A component command: ./revolve <args> in this interpreter (the repo's venv)."""
+        return [sys.executable, str(self.entrypoint), *map(str, args)]
 
 
 def check_selection(selection, heldout_dirs):
@@ -189,26 +190,26 @@ def step_params(state, k, step, exp, paths):
     t = exp.training
     if step == "datagen":
         return dict(specs={str(paths.datagen_spec): bind.datagen(exp, paths)},
-                    commands=[cmd("datagen", paths.datagen_spec, "all")], out=str(paths.datagen), watch=str(paths.datagen))
+                    commands=[paths.cmd("datagen", paths.datagen_spec, "all")], out=str(paths.datagen), watch=str(paths.datagen))
     if step == "recover":
         spec = paths.turn(k) / "specs" / "recover_phases.yaml"
         return dict(specs={str(spec): bind.phases(exp, paths, k)},
-                    commands=[cmd("recover", spec, "collect"), cmd("recover", spec, "run")],      # not `check`: the quota may exceed the failures
+                    commands=[paths.cmd("recover", spec, "collect"), paths.cmd("recover", spec, "run")],      # not `check`: the quota may exceed the failures
                     out=str(paths.phases(k)), watch=str(paths.phases(k)))
     if step == "dagger":
         spec = paths.turn(k) / "specs" / "recover_dagger.yaml"
-        return dict(specs={str(spec): bind.dagger(exp, paths, k)}, commands=[cmd("recover", spec, "live")],
+        return dict(specs={str(spec): bind.dagger(exp, paths, k)}, commands=[paths.cmd("recover", spec, "live")],
                     out=str(paths.dagger(k)), watch=str(paths.dagger(k)))
     if step == "recipe":
         spec = paths.turn(k) / "specs" / "recipe.yaml"
-        return dict(specs={str(spec): bind.recipe(exp, paths, k)}, commands=[cmd("recipe", spec, "materialise")],
+        return dict(specs={str(spec): bind.recipe(exp, paths, k)}, commands=[paths.cmd("recipe", spec, "materialise")],
                     out=str(paths.recipe(k)), watch=str(paths.recipe(k)))
     if step == "dataset":
         selection = paths.recipe(k) / "selection.json"
         doc = read(selection) or {"splits": {}}
         check_selection(doc, [paths.eval(k - 1) / s for s in bind.heldout_sets(exp)])
         splits = [s for s in ("train", "val") if s == "train" or doc["splits"].get(s)]
-        return dict(commands=[cmd("dataset", "convert", "--selection", selection, "--split", s, "--turn", k, "--out",
+        return dict(commands=[paths.cmd("dataset", "convert", "--selection", selection, "--split", s, "--turn", k, "--out",
                                   paths.dataset(k, s)) for s in splits],
                     datasets={s: str(paths.dataset(k, s)) for s in splits}, watch=str(paths.turn(k)))
     if step == "train":
@@ -218,14 +219,14 @@ def step_params(state, k, step, exp, paths):
                 "--backend", t.backend, "--settings", json.dumps(t.settings),
                 *(["--prev", paths.ckpt(k - 1)] if k else []), *(["--save-every", t.save_every] if t.save_every else []),
                 *(["--val-dataset", val] if val else [])]
-        return dict(commands=[cmd("train", dataset_of(state, k), *argv)], out=str(paths.ckpt(k)), watch=str(paths.turn(k)))
+        return dict(commands=[paths.cmd("train", dataset_of(state, k), *argv)], out=str(paths.ckpt(k)), watch=str(paths.turn(k)))
     if step in ("eval_heldout", "eval_mined"):
         sets = exp.eval.heldout if step == "eval_heldout" else bind.mined_sets(exp)
         spec = paths.eval_spec(k)
         unseen = [s for s in bind.heldout_sets(exp) if s not in sets] if step == "eval_heldout" else []
         return dict(specs={str(spec): bind.evaluate(exp, paths, k)}, sets=sets, out=str(paths.eval(k)), watch=str(paths.eval(k)),
-                    commands=[cmd("evaluate", spec, "all", *[a for s in sets for a in ("--set", s)]),
-                              *([cmd("evaluate", spec, "sample", *[a for s in unseen for a in ("--set", s)])] if unseen else [])])
+                    commands=[paths.cmd("evaluate", spec, "all", *[a for s in sets for a in ("--set", s)]),
+                              *([paths.cmd("evaluate", spec, "sample", *[a for s in unseen for a in ("--set", s)])] if unseen else [])])
     raise ValueError(step)
 
 

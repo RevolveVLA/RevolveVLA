@@ -2,6 +2,7 @@
 
   run      starts the manager (detached, python -m manager.loop) on a NEW experiment; its output goes to runs/<exp>/manager.log.
            --dry-run: prints the steps and commands of the first --turns turns (default 2), nothing written or started
+           start(entrypoint=): what the steps run instead of ./revolve; only a Python caller (the tests) can give one
   resume   the same on an existing runs/<exp>/state.json (done steps are kept, running ones re-attached);
            accept_spec_change: the yaml (or a spec it names) was edited since the run started (the manager refuses that otherwise):
            its new hash goes into state.json, the old one into spec_changes; done steps are not redone
@@ -61,7 +62,7 @@ def load(arg):
     return spec, e
 
 
-def start(arg, resume, accept_spec_change=False):
+def start(arg, resume, accept_spec_change=False, entrypoint=None):
     spec, e = load(arg)
     paths = P.Paths(REPO / "runs" / e.name)
     have = (paths.exp / "state.json").is_file()
@@ -84,8 +85,8 @@ def start(arg, resume, accept_spec_change=False):
     with open(log, "a") as f:
         f.write(f"\n==== {'resume' if resume else 'run'} {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
         f.flush()
-        proc = subprocess.Popen([sys.executable, "-m", "manager.loop", str(spec)], cwd=REPO, env=L.env(), stdout=f,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+        argv = [sys.executable, "-m", "manager.loop", str(spec), *([str(entrypoint)] if entrypoint else [])]
+        proc = subprocess.Popen(argv, cwd=REPO, env=L.env(), stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     pid_file(paths).write_text(str(proc.pid))
     print(f"{'resumed' if resume else 'started'} {e.name}: pid {proc.pid}, log {log.relative_to(REPO)}; ./revolve status {e.name}")
     return 0

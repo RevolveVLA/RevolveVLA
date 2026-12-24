@@ -1,6 +1,7 @@
 """The manager: runs the experiment loop (plan.py) one step at a time, each step in its own process.
 
-  python -m manager.loop <experiment.yaml>          (on the host, in the repo's venv; ./revolve run / resume start it, detached)
+  python -m manager.loop <experiment.yaml> [entrypoint]     (on the host, in the repo's venv; ./revolve run / resume start it, detached;
+                                                            entrypoint: what the steps run instead of ./revolve, for tests)
 
 A step is `revolve_common.wrapper --job-dir <step dir>` running manager.steps (the component commands, `./revolve datagen ...`),
 in a session of its own, so it outlives the manager; the commands start their own sims and containers. The manager reads the
@@ -153,10 +154,10 @@ class GpuUnhealthy(Exception):
 
 
 class Manager:
-    def __init__(self, spec_path):
+    def __init__(self, spec_path, entrypoint=REPO / "revolve"):
         self.spec = Path(spec_path).resolve()
         self.e = specs.load_experiment(self.spec)
-        self.paths = P.Paths(REPO / "runs" / self.e.name)
+        self.paths = P.Paths(REPO / "runs" / self.e.name, entrypoint)
         self.poll_s = float(os.environ.get("REVOLVE_POLL_S", "5"))
         self.gpu_check_s = float(os.environ.get("REVOLVE_GPU_CHECK_S", "60"))
         self.procs = {}                                   # pid -> Popen, so a step that ended is reaped
@@ -320,7 +321,7 @@ class Manager:
 
 
 def main(argv=None):
-    return Manager((argv or sys.argv[1:])[0]).run()
+    return Manager(*(argv or sys.argv[1:])).run()
 
 
 if __name__ == "__main__":

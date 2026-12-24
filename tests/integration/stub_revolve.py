@@ -1,4 +1,4 @@
-"""A stand-in for ./revolve in the manager integration tests ($REVOLVE_CLI): the component commands the loop runs (datagen, recover,
+"""A stand-in for ./revolve in the manager integration tests (cli.start(entrypoint=)): the component commands the loop runs (datagen, recover,
 recipe, dataset convert, train, evaluate), each faking its work: PROGRESS lines, then the files the manager reads, in the components'
 formats (manifest.json, datasets/train/meta/revolve_dataset.json, selection.json, train.json + config.json, summary.json). The manager,
 manager.steps, the wrapper and its status files, stall kill, retry, stop and resume are real.

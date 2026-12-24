@@ -12,7 +12,7 @@ retries it once, and can resume after a crash.
 | Experiment spec | `specs/experiments/<exp>.yaml` (example: `fridge_panda_v2.yaml`) | names the component specs of the loop, plus `training`, `max_turns`, `stop`, `stall_timeout_s` (below) |
 | Component specs | the paths the experiment names: `datagen`, `eval.spec`, `recovery.phases`, `recovery.dagger`, `recipe` | the specs `./revolve datagen`, `evaluate`, `recover` and `recipe` take. Used as templates: each run gets its own `out` and checkpoint |
 | Host | the repo's `.venv`, Docker, the images of the components that run in them | the manager itself needs no image; the steps need what their commands need (simulator, dataset, training) |
-| Environment | your shell | `REVOLVE_GPU_PREFLIGHT=0` skips the GPU checks; `REVOLVE_GPU_MACHINE_HOST` is the `gpu_machine` training backend's host; `REVOLVE_CLI` is the `revolve` entrypoint the steps run (default `./revolve`; the tests point it at a stub) |
+| Environment | your shell | `REVOLVE_GPU_PREFLIGHT=0` skips the GPU checks; `REVOLVE_GPU_MACHINE_HOST` is the `gpu_machine` training backend's host |
 
 ```yaml
 name: fridge_panda_v2            # = the file name
@@ -97,7 +97,7 @@ shows `ERR!`) stops it as `gpu_unhealthy` before the step: `resume` after a rebo
 ./revolve test manager        # unit tests (tests/) and the loop against stub steps (tests/integration/, about 1.5 min)
 ```
 
-No Docker, GPU or simulator: a stub `./revolve` (`tests/integration/stub_revolve.py`, run through `REVOLVE_CLI`, scripted by `REVOLVE_STUB=<script.json>`) writes the files the
+No Docker, GPU or simulator: a stub `./revolve` (`tests/integration/stub_revolve.py`, given as the manager's `entrypoint` by the test, scripted by `REVOLVE_STUB=<script.json>`) writes the files the
 manager reads, the manager, wrappers, status files, stall kill, retry, stop and kill + resume are real. `test_bind.py` and `test_check.py` load each bound spec with its component's own loader: `./revolve run` and
 `./revolve validate` do too (before any step), so a spec a component refuses is found at once.
 

@@ -154,7 +154,7 @@ def rel(c):
 def test_turn_0_commands(exp, paths):
     st = P.new_state(exp, SPEC)
     d = P.step_params(st, 0, "datagen", exp, paths)
-    assert d["commands"] == [P.cmd("datagen", paths.datagen_spec, "all")] and d["specs"][str(paths.datagen_spec)]["out"].endswith("datagen")
+    assert d["commands"] == [paths.cmd("datagen", paths.datagen_spec, "all")] and d["specs"][str(paths.datagen_spec)]["out"].endswith("datagen")
     finish(st, 0, "datagen", dataset=str(paths.datagen / "datasets" / "train"), val_dataset=None)
     t = P.step_params(st, 0, "train", exp, paths)
     c = t["commands"][0]
@@ -162,7 +162,7 @@ def test_turn_0_commands(exp, paths):
     assert c[c.index("--mode") + 1] == "finetune_last" and c[c.index("--backend") + 1] == "gpu_machine"
     assert json.loads(c[c.index("--settings") + 1]) == {"scratch": "~/revolve_scratch"}
     e = P.step_params(st, 0, "eval_heldout", exp, paths)
-    assert e["commands"] == [P.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout")] and e["sets"] == ["heldout"]
+    assert e["commands"] == [paths.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout")] and e["sets"] == ["heldout"]
     assert P.step_params(st, 0, "eval_mined", exp, paths)["sets"] == ["train"]
     assert e["specs"][str(paths.eval_spec(0))]["ckpt"]["path"].endswith("turn_0/ckpt")
 
@@ -179,12 +179,20 @@ def test_recovery_only_training_starts_with_the_demonstrations(paths):
     assert c[c.index("--mode") + 1] == "finetune_recovery_only"
 
 
+def test_the_steps_run_this_repos_revolve_whatever_the_shell_exports(exp, paths, monkeypatch):
+    for name in ("REVOLVE_CLI", "REVOLVE_STUB"):
+        monkeypatch.setenv(name, "/tmp/stub")
+    c = P.step_params(P.new_state(exp, SPEC), 0, "datagen", exp, P.Paths(paths.exp))["commands"][0]
+    assert c[1] == str(REPO / "revolve")
+    assert P.step_params(P.new_state(exp, SPEC), 0, "datagen", exp, P.Paths(paths.exp, "/x/stub.py"))["commands"][0][1] == "/x/stub.py"
+
+
 def test_turn_k_chain(exp, paths):
     st = P.new_state(exp, SPEC)
     st["turns"].append(P.new_turn(1))
     r = P.step_params(st, 1, "recover", exp, paths)
     spec = paths.turn(1) / "specs" / "recover_phases.yaml"
-    assert r["commands"] == [P.cmd("recover", spec, "collect"), P.cmd("recover", spec, "run")]      # no `check`
+    assert r["commands"] == [paths.cmd("recover", spec, "collect"), paths.cmd("recover", spec, "run")]      # no `check`
     assert r["specs"][str(spec)]["from"]["eval"].endswith("turn_0/eval") and r["out"] == str(paths.phases(1))
     d = P.step_params(st, 1, "dagger", exp, paths)
     assert d["commands"][0][-2:] == [str(paths.turn(1) / "specs" / "recover_dagger.yaml"), "live"]
@@ -214,7 +222,7 @@ def test_every_heldout_set_is_kept_out_and_none_is_mined(ood_exp, paths):
     st = P.new_state(ood_exp, SPEC)
     heldout = P.step_params(st, 0, "eval_heldout", ood_exp, paths)
     assert heldout["sets"] == ["heldout"] and heldout["commands"] == [                    # the rate on `heldout`; `ood` is only sampled
-        P.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout"), P.cmd("evaluate", paths.eval_spec(0), "sample", "--set", "ood")]
+        paths.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout"), paths.cmd("evaluate", paths.eval_spec(0), "sample", "--set", "ood")]
     assert P.step_params(st, 0, "eval_mined", ood_exp, paths)["sets"] == ["train"]
     st["turns"].append(P.new_turn(1))
     ood = paths.eval(0) / "ood"
@@ -242,7 +250,7 @@ def test_dataset_converts_the_selections_splits(exp, paths):
     p = P.step_params(st, 1, "dataset", exp, paths)
     sel = str(paths.recipe(1) / "selection.json")
     assert p["datasets"] == {s: str(paths.dataset(1, s)) for s in ("train", "val")} and p["commands"] == [
-        P.cmd("dataset", "convert", "--selection", sel, "--split", s, "--turn", 1, "--out", paths.dataset(1, s)) for s in ("train", "val")]
+        paths.cmd("dataset", "convert", "--selection", sel, "--split", s, "--turn", 1, "--out", paths.dataset(1, s)) for s in ("train", "val")]
     selection(paths, 1, val=False)
     assert list(P.step_params(st, 1, "dataset", exp, paths)["datasets"]) == ["train"]
     finish(st, 1, "dataset", dataset=str(paths.dataset(1)), val_dataset=None)

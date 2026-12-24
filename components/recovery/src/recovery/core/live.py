@@ -137,6 +137,17 @@ def tries(run: Path):
                     yield set_name, key, i, rec, f
 
 
+def errors(run: Path) -> dict[str, str]:
+    """The rollouts of the live run that ended without a result (their last try has an error) -> {"<set>/<rollout>": reason}."""
+    try:
+        sets = json.loads((run / "results.json").read_text())["sets"]
+    except (OSError, ValueError):
+        return {}
+    return {f"{name}/{key}": entry["tries"][-1]["record"]["error"] for name, block in sorted(sets.items())
+            for key, entry in sorted(block.get("rollouts", {}).items())
+            if entry["tries"] and entry["tries"][-1]["record"].get("error")}
+
+
 def summary(run: Path) -> dict:
     """The one-line health check of a live run (`run`: its dir)."""
     n = taken = recovered = ok = interventions = handbacks = after = 0

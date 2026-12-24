@@ -235,6 +235,7 @@ def test_the_generator_plans_each_job_on_the_host_first_and_a_failed_plan_is_a_j
     scenes = [c[1].parent.name for c in F.CALLS if c[0] == "plan"]
     assert code == 1 and sorted(scenes) == ALL and "run approach mined_101_r0_t0: error (plan: no plan)" in out
     assert [c[1].parent.name for c in F.CALLS if c[0] == "drive"].count(ALL[1]) == 0 and state(tmp_path)["jobs"][ALL[1]]["status"] == "error"
+    assert manifest(tmp_path)["errors"] == {ALL[1]: "plan: no plan"}
     F.CALLS.clear()
     recover(tmp_path, spec, capsys=capsys)
     assert [c[1].parent.name for c in F.CALLS if c[0] == "plan"] == [ALL[1]]         # the others are finished: not planned again

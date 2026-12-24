@@ -10,14 +10,15 @@ missed>}`; `segment` is for recorders that keep only a span of the episode (a li
 where the (first) takeover happened, `restart_from` "takeover", `t_restart` its time, plus `policy`, `expert_failure`, `max_delta_action`;
 with a hand-back also `segments` [[t0, t1], ...] (every expert span, when only those are kept; `segment` is then set only when there is one) and
 `interventions`, the sidecar's list). `keep: successes` leaves out the tries the evaluator
-failed. Derived from the job logs, never read back."""
+failed. `errors` {job or rollout: reason}: what could not be run (no plan, no sim), so that a run without episodes says why. Derived
+from the job logs, never read back."""
 from __future__ import annotations
 
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from datagen.core import episodes
 from datagen.core import manifest as datagen_manifest
@@ -72,14 +73,15 @@ def entries(out: Path, job_dir: Path, failure: Failure, spec: RecoverySpec) -> l
 
 
 def build(out: Path, spec: RecoverySpec, jobs: Sequence[tuple[Failure, Path]], created: str | None = None,
-          live: Sequence[dict] = ()) -> dict:
+          live: Sequence[dict] = (), errors: Mapping[str, str] | None = None) -> dict:
     """The manifest of the jobs `(failure, job dir)`, in this order (the caller makes it deterministic), then the `live`
-    entries (core/live.py: `recovery.kind` "dagger")."""
+    entries (core/live.py: `recovery.kind` "dagger"); `errors`: the jobs and rollouts that could not be run."""
     found = [e for f, d in jobs for e in entries(out, d, f, spec)] + list(live)
     return {"task": spec.task, "robot": spec.robot,
             "created": created or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "episodes": found,
             "counts": {"jobs": len(jobs), "scenes": len({e["seed"] for e in found}), "attempted": len(found),
-                       "passed": sum(e["passed"] for e in found)}}
+                       "passed": sum(e["passed"] for e in found)},
+            "errors": dict(errors or {})}
 
 
 write, created = datagen_manifest.write, datagen_manifest.created

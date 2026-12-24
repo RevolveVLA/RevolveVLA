@@ -46,7 +46,8 @@ jobs (first come in the evaluation's order, not spread over configs), which the 
 slot's rollout sim is closed first. The evaluation's stage `recover` takes the leftovers and runs the `check`.
 
 ## Outputs (`<out>/`)
-`state.json`, `manifest.json` (datagen's episode list with a `recovery` block per entry; `core/manifest.py`), `report.md` (per phase:
+`state.json`, `manifest.json` (datagen's episode list with a `recovery` block per entry, and `errors`: the jobs and
+live rollouts that could not be run, with the reason; `core/manifest.py`), `report.md` (per phase:
 failures, unreproducible, selected, recorded, quota fill), `<phase>/<failure id>/{scene.yaml, datagen.json, resets.json}` (a job),
 `sims/<slot>/` (the sims' episode results and bags), `logs/`; a live run: `live/` (an evaluation run: results.json, report.md,
 `<set>/<seed>_sim/episode_<n>.{json,_bag,interventions.json}`, `summary.json`). The sidecar `episode_<n>.interventions.json`

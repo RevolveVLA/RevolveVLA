@@ -63,7 +63,7 @@ selection (no item under a held-out set or from one of its scenes) that stops th
 | Output | Where it lands | Read by |
 |---|---|---|
 | Loop state | `runs/<exp>/state.json`, written before each step starts | the manager, when it resumes |
-| Summary | `runs/<exp>/summary.json`: per turn the step states, held-out and mined results and success rates, dataset size, final loss; the stop reason | you |
+| Summary | `runs/<exp>/summary.json`: per turn the step states, held-out and mined results and success rates, the recovery's episodes and the jobs it could not run (they do not stop the loop), dataset size, final loss; the stop reason | you |
 | Turn data | `runs/<exp>/datagen/`, `turn_<k>/{specs,recovery_phases,recovery_dagger,recipe,dataset,dataset_val,ckpt,eval}/` | the next step |
 | Step records | `runs/<exp>/turn_<k>/steps/<step>_a<n>/`: `job.json`, `status.json`, `result.json`, `stdout.log`, `wrapper.log` | you |
 | Log, pid | `runs/<exp>/manager.log`, `manager.pid` | you |

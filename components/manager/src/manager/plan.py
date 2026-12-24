@@ -256,7 +256,10 @@ def collect(step, params):
                     frames=s.get("frames"), val_dataset=str(d / "val") if (d / "val").is_dir() else None), None
     if step in ("recover", "dagger"):
         m = read(out / "manifest.json")
-        return (dict(episodes=sum(e["passed"] is True for e in m["episodes"])), None) if m else ({}, "no recovery manifest")
+        if not m:
+            return {}, "no recovery manifest"
+        # errors: no reason to stop the loop (the one failure of a good policy may have no plan), but shown in status and summary.json
+        return dict(episodes=sum(e["passed"] is True for e in m["episodes"]), errors=m.get("errors") or {}), None
     if step == "recipe":
         s = read(out / "selection.json")
         return (dict(items={k: len(v) for k, v in s["splits"].items()}, counts=s.get("counts")), None) if s \
@@ -296,6 +299,8 @@ def summary(state):
                 row[n.split("_", 1)[1]] = {k: o[k] for k in ("rollouts", "first_try_passed", "passed_with_retries", "sets")}
         if m := turn_metrics(t):
             row["heldout"].update(m)
+        if recovery := {n: st[n]["outputs"] for n in ("recover", "dagger") if st.get(n, {}).get("outputs")}:
+            row["recovery"] = recovery
         ds = st["dataset" if t["turn"] else "datagen"]["outputs"]
         row["data"] = {k: ds.get(k) for k in ("dataset", "episodes", "frames")}
         row["train"] = {k: st["train"]["outputs"].get(k) for k in ("ckpt", "steps", "final_loss")}

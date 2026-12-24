@@ -259,6 +259,14 @@ def test_a_spec_has_phases_live_or_both_and_names_the_sets_it_rolls_out():
     assert parse(RAW).hash == parse({**RAW, "out": "elsewhere"}).hash != parse({**RAW, "from": {"eval": "e.yaml", "sets": ["a"]}}).hash
 
 
+def test_the_errors_are_the_rollouts_whose_last_try_has_one(tmp_path):
+    tries = lambda *errors: {"tries": [{"record": {"error": e}} for e in errors]}                     # noqa: E731
+    assert live.errors(tmp_path) == {}                                                                  # no results.json
+    (tmp_path / "results.json").write_text(json.dumps({"sets": {"dagger": {"rollouts": {
+        "1_r0": tries("no sim", "no sim"), "2_r0": tries("no sim", None), "3_r0": tries(None), "4_r0": tries()}}}}))
+    assert live.errors(tmp_path) == {"dagger/1_r0": "no sim"}
+
+
 def test_the_quota_tally_counts_every_intervention_of_an_episode(tmp_path):
     (tmp_path / "episode_0.interventions.json").write_text(json.dumps({"phase": "approach"}))
     (tmp_path / "episode_1.interventions.json").write_text(json.dumps(

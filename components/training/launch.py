@@ -45,6 +45,7 @@ ROSETTA = "/repo/ThirdParty/rosetta/policies/lerobot/lerobot_rosetta"
 GPU_HOST_ENV = "REVOLVE_GPU_MACHINE_HOST"
 LABEL = "revolve.component"
 RELAY = ("step", "total_steps", "loss", "eta_s", "s_per_step", "gpu_mem_gb")     # the job's progress main() prints
+CANCEL = (signal.SIGTERM, signal.SIGINT)
 
 
 def cpath(p) -> str:
@@ -220,8 +221,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None, poll_s=5.0) -> int:
-    """`./revolve train`: start_train, relay its /status progress as PROGRESS lines, finish. SIGTERM, also while the job starts, stops
-    the job (exit 143)."""
+    """`./revolve train`: start_train, relay its /status progress as PROGRESS lines, finish. SIGTERM or SIGINT, also while the job
+    starts, stops the job (exit 143): they are held back until start_train has returned the job, so none leaves a container behind."""
     a = parser().parse_args(argv)
 
     def cancelled(*_):
@@ -229,8 +230,12 @@ def main(argv=None, poll_s=5.0) -> int:
     signal.signal(signal.SIGTERM, cancelled)
     job, last = None, None
     try:
-        job = start_train(a.dataset, a.out, mode=a.mode, base=a.base, prev=a.prev, steps=a.steps, batch_size=a.batch_size,
-                          backend=a.backend, settings=json.loads(a.settings), save_every=a.save_every, val_dataset=a.val_dataset)
+        signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL)
+        try:
+            job = start_train(a.dataset, a.out, mode=a.mode, base=a.base, prev=a.prev, steps=a.steps, batch_size=a.batch_size,
+                              backend=a.backend, settings=json.loads(a.settings), save_every=a.save_every, val_dataset=a.val_dataset)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, CANCEL)          # one that came meanwhile is raised here
         while True:
             job.container.reload()
             s = J.read_status(job.dir)

@@ -3,6 +3,7 @@ gpu_machine / modal backends against a fake ssh/rsync runner and a fake `modal` 
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -455,3 +456,24 @@ def test_train_cli_handles_sigterm_before_the_job_starts(monkeypatch, tmp_path, 
     monkeypatch.setattr(L, "stop", lambda j: pytest.fail("no job to stop"))
     assert L.main(["d", "--out", "o", "--steps", "1", "--batch-size", "1"], poll_s=0) == 143
     assert "cancelled" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_train_cli_a_cancel_inside_start_train_stops_the_job_it_started(monkeypatch, tmp_path, capsys, sig):
+    """The signal arrives after the container is created, before start_train returns: the job must still be stopped."""
+    import launch as L
+    job, stopped = FakeJob(tmp_path, ["running"], {}), []
+
+    def start_train(*a, **kw):
+        os.kill(os.getpid(), sig)
+        time.sleep(0.05)                                     # the container exists; the handle is not returned yet
+        return job
+    monkeypatch.setattr(L, "start_train", start_train)
+    monkeypatch.setattr(L, "stop", lambda j: stopped.append(j) or dict(wall_s=1.0))
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        assert L.main(["d", "--out", "o", "--steps", "1", "--batch-size", "1"], poll_s=0) == 143
+        assert stopped == [job] and not signal.pthread_sigmask(signal.SIG_BLOCK, ()) & {signal.SIGTERM, signal.SIGINT}
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)

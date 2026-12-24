@@ -207,11 +207,20 @@ class Manager:
                     s["state"] = "pending"             # not a failure: resume relaunches it
             say(f"stop: gpu_unhealthy ({e}); ./revolve resume {self.e.name} once the GPU is healthy")
         except Exception as e:                         # a bug or an unreadable file: failed with the error, never left `running`
-            st.update(status="failed", stop_reason="error", error=f"{type(e).__name__}: {e}")
             traceback.print_exc()
+            error = f"{type(e).__name__}: {e}"
+            if left := self.left_running():            # not killed (hours of training): the error says so
+                error += (f"; still running: {', '.join(left)} (`./revolve resume {self.e.name}` re-attaches, "
+                          f"`./revolve stop {self.e.name}` cancels)")
+            st.update(status="failed", stop_reason="error", error=error)
             say(f"stop: error ({st['error']})")
         self.save()
         return 0 if st["status"] == "done" else 1
+
+    def left_running(self):
+        """The steps whose process still runs -> ["turn K <step> (pid P)"]."""
+        return [f"turn {t['turn']} {name} (pid {a['pid']})" for t in self.state["turns"] for name, s in t["steps"].items()
+                for a in s["attempts"][-1:] if a["state"] == "running" and self.running(a)]
 
     def needs_gpu(self, step):
         return step in P.GPU_STEPS or (step == "train" and self.e.training.backend == "local")

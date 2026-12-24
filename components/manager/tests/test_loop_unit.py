@@ -344,6 +344,40 @@ def test_a_resume_gives_a_failed_step_two_new_attempts(manager, monkeypatch):
     assert launched == [2, 3] and s["state"] == "failed" and "failed twice" in manager.state["error"]
 
 
+def test_an_error_while_watching_says_which_step_still_runs(manager, procs, monkeypatch):
+    jd = manager.paths.step_dir(0, "datagen", 0)
+    p = procs(jd)
+    manager.procs[p.pid] = p
+    attempt(manager, jd, p.pid)
+    monkeypatch.setattr(L.J, "read_status", lambda d: (_ for _ in ()).throw(ValueError("half-written")))
+    monkeypatch.setattr(manager, "gpu_preflight", lambda *a: None)
+    monkeypatch.setattr(manager, "needs_gpu", lambda step: False)
+    assert manager.run() == 1
+    st = manager.state
+    assert st["status"] == "failed" and "half-written" in st["error"] and p.poll() is None              # not killed
+    assert f"still running: turn 0 datagen (pid {p.pid})" in st["error"] and "./revolve stop" in st["error"]
+    assert st["turns"][0]["steps"]["datagen"]["state"] == "running"                     # a resume re-attaches to it
+
+
+def test_stop_cancels_the_step_a_failed_run_left(procs):
+    name = "mt_stop_left"
+    paths = P.Paths(REPO / "runs" / name)
+    jd = paths.step_dir(0, "datagen", 0)
+    st = P.new_state(specs.load_experiment(SPEC), SPEC)
+    try:
+        p = procs(jd)
+        st.update(status="failed", stop_reason="error", error="ValueError: x; still running: turn 0 datagen")
+        st["turns"][0]["steps"]["datagen"].update(state="running", attempts=[dict(n=0, job_dir=str(jd), pid=p.pid, state="running")])
+        P.save(st, paths)
+        assert cli.stop(name) == 0
+        assert p.wait(timeout=10) is not None
+        new = P.read(paths.exp / "state.json")
+        assert (new["status"], new["stop_reason"], new["error"]) == ("stopped", None, None)
+        assert new["turns"][0]["steps"]["datagen"]["state"] == "pending"
+    finally:
+        shutil.rmtree(paths.exp, ignore_errors=True)
+
+
 def test_an_unexpected_error_fails_the_experiment_with_it(manager, monkeypatch):
     monkeypatch.setattr(manager, "save", lambda: None)
     manager.state.update(status="done", stop_reason="condition", stop_condition="heldout.success_rate ge 1.0")
@@ -352,6 +386,7 @@ def test_an_unexpected_error_fails_the_experiment_with_it(manager, monkeypatch):
     st = manager.state
     assert st["status"] == "failed" and st["stop_reason"] == "error" and "KeyError" in st["error"] and "manifest" in st["error"]
     assert "stop_condition" not in st                                  # the earlier run's verdict is not carried over
+    assert "still running" not in st["error"]
 
 
 def test_a_resume_forgets_the_earlier_stop(manager, monkeypatch):

@@ -104,16 +104,18 @@ def stop(arg):
         os.kill(pid, signal.SIGTERM)
     st = P.read(paths.exp / "state.json")
     if st is not None:
+        cancelled = False
         for t in st["turns"]:
             for s in t["steps"].values():
                 for a in s["attempts"]:
                     if a["state"] == "running":
                         L.stop_step(a)
+                        cancelled = True
                         a.update(state="stopped", error="./revolve stop")      # not a failure: resume relaunches it
                 if s["state"] == "running":
                     s["state"] = "pending"
-        if st["status"] == "running":
-            st["status"] = "stopped"
+        if cancelled or st["status"] == "running":      # also a failed run that left its step running
+            st.update(status="stopped", stop_reason=None, error=None)
         P.save(st, paths)
     print(f"stopped {exp}")
     return 0

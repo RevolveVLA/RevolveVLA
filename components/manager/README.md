@@ -90,6 +90,8 @@ process groups (nothing else is touched, whatever its command line names). A fai
 --accept-spec-change`) mines the last turn it had skipped and goes on. A GPU in a broken state (`nvidia-smi`
 shows `ERR!`) stops it as `gpu_unhealthy` before the step: `resume` after a reboot. An edited experiment or component spec is refused on
 `resume` (`--accept-spec-change` takes it; the done steps are kept).
+An error of the manager itself ends the run as `failed` with the error and leaves a running step alone: `status` names it,
+`resume` re-attaches to it, `stop` cancels it.
 
 ## Test
 

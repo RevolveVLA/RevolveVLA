@@ -66,13 +66,16 @@ def new_turn(k):
 # ------------------------------------------------------------------ the next action
 def reopen(state, exp):
     """A resume: a step that failed is tried again, counting only the attempts made from now on (`since`), and a step of the last turn
-    that was skipped for a reason that no longer holds (max_turns raised: a turn follows and mines) is pending again."""
+    that was skipped for a reason that no longer holds (max_turns raised: a turn follows and mines) is pending again, unless a later
+    step of the turn is done or running: what the reopened step made would then go unused."""
     for t in state["turns"]:
         for s in t["steps"].values():
             if s["state"] == "failed":
                 s.update(state="pending", since=len(s["attempts"]))
     k = state["turns"][-1]["turn"]
-    for name, s in state["turns"][-1]["steps"].items():
+    for name, s in reversed(state["turns"][-1]["steps"].items()):       # from the end, up to the last step that is done or running
+        if s["state"] in ("done", "running"):
+            break
         if s["state"] == "skipped" and not skip_reason(state, exp, k, name):
             s["state"] = "pending"
             s.pop("reason", None)

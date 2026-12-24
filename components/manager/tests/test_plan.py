@@ -133,9 +133,23 @@ def test_a_raised_max_turns_mines_the_last_turn_again(exp):
     assert mined["state"] == "skipped"
     P.reopen(st, exp)                                                  # max_turns 3: a turn follows
     assert mined["state"] == "pending" and "reason" not in mined and P.next_action(st, exp) == ("run", 0, "eval_mined")
-    st["turns"][0]["steps"]["dagger"] = dict(state="skipped", reason="x")
-    P.reopen(st, exp)
-    assert st["turns"][0]["steps"]["dagger"]["state"] == "pending"      # whatever no longer holds is reopened (dagger is configured)
+
+
+def test_a_skipped_step_is_reopened_only_while_nothing_after_it_has_run(exp):
+    """recovery.dagger added with --accept-spec-change: dagger runs if the turn's recipe has not been made yet."""
+    def turn_1(**states):
+        st = P.new_state(exp, SPEC)
+        st["turns"].append(P.new_turn(1))
+        for name, s in states.items():
+            st["turns"][1]["steps"][name].update(state=s)
+        P.reopen(st, exp)
+        return {n: s["state"] for n, s in st["turns"][1]["steps"].items()}
+    assert turn_1(recover="done", dagger="skipped")["dagger"] == "pending"
+    for later in (dict(recipe="done"), dict(recipe="running"), dict(recipe="done", dataset="done", train="done")):
+        assert turn_1(recover="done", dagger="skipped", **later)["dagger"] == "skipped", later
+    assert turn_1(recover="done", dagger="skipped", recipe="failed")["dagger"] == "pending"     # made nothing: retried, after dagger
+    both = turn_1(recover="skipped", dagger="skipped")                  # two in a row, nothing after: both
+    assert (both["recover"], both["dagger"]) == ("pending", "pending")
 
 
 def test_spec_hash_follows_the_component_specs(exp, tmp_path):

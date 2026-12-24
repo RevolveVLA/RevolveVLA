@@ -251,6 +251,31 @@ def test_a_gone_wrapper_without_a_result_is_lost_and_counts(manager, tmp_path):
     assert s["state"] == "failed" and "failed twice" in manager.state["error"]
 
 
+CLEANS_UP = """
+import signal, sys, time
+from pathlib import Path
+def stop(*_):
+    Path(sys.argv[1] + ".cleaned").write_text("")
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+Path(sys.argv[1]).write_text("0")
+time.sleep(300)
+"""
+
+
+def test_a_step_whose_wrapper_died_alone_is_cancelled_before_it_counts_as_lost(manager, tmp_path):
+    """Else the next attempt would run next to it. The command gets the SIGTERM, to stop the containers it started."""
+    wrapper, _, jd = stubborn_step(tmp_path, script_text=CLEANS_UP)
+    manager.procs[wrapper.pid] = wrapper
+    wrapper.kill()
+    wrapper.wait()
+    assert L.step_groups(str(jd))                            # the step outlives its wrapper
+    att = attempt(manager, jd, wrapper.pid)
+    manager.watch(att, "datagen")
+    assert att["state"] == "lost" and not L.step_groups(str(jd))
+    assert (tmp_path / "grandchild.pid.cleaned").is_file()
+
+
 def test_the_result_of_a_step_that_ended_is_read(manager, tmp_path):
     jd = tmp_path / "job"
     J.write_model(jd / J.RESULT, J.Result(job_id="j", state="failed", returncode=3, started_at=1.0, finished_at=2.0))

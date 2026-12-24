@@ -112,22 +112,23 @@ def spawn(job_dir, grace_s=None):
 
 
 def stop_step(att, grace_s=None):
-    """Cancel a step: SIGTERM to its wrapper, which cancels the commands and kills them after its grace; the manager waits a little
-    longer (`grace_s`, default GRACE_S + 15), then whatever is left in the step's two process groups gets SIGKILL."""
+    """Cancel a step: SIGTERM to its wrapper, which cancels the commands and kills them after its grace (to the step's own group when
+    the wrapper is gone); the manager waits a little longer (`grace_s`, default GRACE_S + 15), then whatever is left in the step's two
+    process groups gets SIGKILL."""
     grace_s = grace_s or GRACE_S + 15
     jd = att["job_dir"]
     groups = step_groups(jd)                    # before the SIGTERM: a leader may end and leave members of its group behind
     pid = att.get("pid")
     if not is_wrapper(pid, jd):
         pid = wrapper_of(jd)
-    if pid:
+    for target in [pid] if pid else [-pgid for pgid in groups]:       # a negative pid: the whole group
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(target, signal.SIGTERM)
         except OSError:
             pass
-        end = time.time() + grace_s
-        while is_wrapper(pid, jd) and time.time() < end:
-            time.sleep(0.2)
+    end = time.time() + grace_s
+    while (is_wrapper(pid, jd) if pid else step_groups(jd)) and time.time() < end:
+        time.sleep(0.2)
     for pgid in groups | step_groups(jd):
         try:
             os.killpg(pgid, signal.SIGKILL)
@@ -296,6 +297,7 @@ class Manager:
             if res is None and not self.running(att):
                 res = J.read_result(jd)               # written just before the process ended
                 if res is None:
+                    stop_step(att)                    # the wrapper may have died alone: no second copy next to its step
                     att.update(state="lost", error="step process gone, no result.json", finished_at=time.time(),
                                wall_s=round(time.time() - att["started_at"], 1))
                     return

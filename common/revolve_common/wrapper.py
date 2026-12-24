@@ -1,13 +1,14 @@
 """HTTP entrypoint wrapper: runs a component's real tool as a subprocess and reports on it.
 
-  python -m revolve_common.wrapper --job-dir DIR [--port 8000] [--parser pkg.mod:fn] [-- CMD ...]
+  python -m revolve_common.wrapper --job-dir DIR [--port 8000 | --no-http] [--parser pkg.mod:fn] [-- CMD ...]
 
 CMD defaults to job.json's command. The wrapper tees the command's output to stdout.log, feeds every
 line to the progress parser (fn(line) -> dict or None, merged into status.progress), keeps
 status.json current, writes result.json at the end and exits with the command's code (128 + signal
 when it was killed). HTTP: GET /status, GET /result (409 until finished), POST /cancel (SIGTERM to
 the command's process group, SIGKILL after --grace-s). The server stays up --linger-s after the end
-so a poller can read /result; a manager that missed it reads result.json.
+so a poller can read /result; a manager that missed it reads result.json. --no-http: no server, the
+files only (a host-side manager reads them).
 """
 from __future__ import annotations
 
@@ -82,7 +83,9 @@ class Runner:
             os.killpg(pgid, signal.SIGTERM)
         except ProcessLookupError:
             return True
-        threading.Timer(self.grace_s, self._kill, args=(pgid,)).start()
+        timer = threading.Timer(self.grace_s, self._kill, args=(pgid,))
+        timer.daemon = True                  # a command that ended on the SIGTERM does not keep the wrapper up for the grace
+        timer.start()
         return True
 
     def _kill(self, pgid):
@@ -154,19 +157,23 @@ def make_app(runner: Runner):
 
 
 def serve(runner, host, port, linger_s):
-    server = uvicorn.Server(uvicorn.Config(make_app(runner), host=host, port=port, log_level="warning"))
-    th = threading.Thread(target=server.run, daemon=True)   # not the main thread: uvicorn skips its signal handlers
-    th.start()
-    while not server.started and th.is_alive():
-        time.sleep(0.02)
-    if not th.is_alive():
-        raise SystemExit(f"wrapper: HTTP server did not start on {host}:{port}")
+    """Run the job; with a `port` also the HTTP server (port None: the status files only)."""
+    server = th = None
+    if port is not None:
+        server = uvicorn.Server(uvicorn.Config(make_app(runner), host=host, port=port, log_level="warning"))
+        th = threading.Thread(target=server.run, daemon=True)   # not the main thread: uvicorn skips its signal handlers
+        th.start()
+        while not server.started and th.is_alive():
+            time.sleep(0.02)
+        if not th.is_alive():
+            raise SystemExit(f"wrapper: HTTP server did not start on {host}:{port}")
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: runner.cancel())
     code = runner.run()
-    time.sleep(linger_s)
-    server.should_exit = True
-    th.join(timeout=10)
+    if server:
+        time.sleep(linger_s)
+        server.should_exit = True
+        th.join(timeout=10)
     return code
 
 
@@ -175,6 +182,7 @@ def main(argv=None):
     ap.add_argument("--job-dir", required=True)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--no-http", action="store_true", help="no HTTP server: status.json and result.json only")
     ap.add_argument("--parser", default=None, help="pkg.module:function (default: PROGRESS <json> lines)")
     ap.add_argument("--grace-s", type=float, default=10.0)
     ap.add_argument("--linger-s", type=float, default=5.0)
@@ -191,7 +199,7 @@ def main(argv=None):
     if not cmd:
         ap.error("no command (give one after -- or in job.json)")
     runner = Runner(jd, cmd, job_id, load_parser(a.parser), env=env, grace_s=a.grace_s)
-    sys.exit(serve(runner, a.host, a.port, a.linger_s))
+    sys.exit(serve(runner, a.host, None if a.no_http else a.port, a.linger_s))
 
 
 if __name__ == "__main__":

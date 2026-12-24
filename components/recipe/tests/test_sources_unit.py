@@ -58,6 +58,7 @@ def test_phase_recovery_items_take_the_scene_of_the_failed_rollout(root):
     i = read.items[0]
     assert rel(root, i.scene) in ("datagen/train/scene_2/scene.yaml", "eval/heldout/scene_501/scene.yaml")
     assert (i.kind, i.segment, i.labels["trigger"], i.labels["rollout"]) == ("phase", None, "verdict", "2_r0")
+    assert (i.labels["expert"], i.labels["attempt"], i.labels["episode"]) == ("moveit", 0, 0)       # what the dataset labels its episodes with
 
 
 def test_dagger_whole_episodes(root):

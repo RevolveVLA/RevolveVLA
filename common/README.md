@@ -8,7 +8,7 @@ drives simulators for datagen and evaluation. It depends only on pydantic, PyYAM
 
 | Input | Comes from | Format |
 |---|---|---|
-| Specs | `specs/scenes/`, `specs/robots/`, `specs/tasks/` (with `sanity.yaml`), or a scene instance outside `specs/` | YAML; unknown keys, duplicate keys and NaN are errors |
+| Specs | `specs/scenes/`, `specs/robots/`, `specs/tasks/` (with `sanity.yaml`), `specs/experiments/`, or a scene instance outside `specs/` | YAML; unknown keys, duplicate keys and NaN are errors |
 | Robot contract | `specs/robots/<robot>/contract.yaml` | Rosetta contract, checked against the simulator's recorded topics and the robot's controllers |
 | Scene assets | `assets/`, made by `./revolve assets` | SDF models; needed to check model, joint and link names |
 | Job | `<job dir>/job.json`, written by whoever starts the job | the command to run and its parameters |

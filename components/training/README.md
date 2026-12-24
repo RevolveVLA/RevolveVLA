@@ -6,7 +6,8 @@ job runs in the `revolve-training` container under the shared job wrapper, on th
 machine over ssh, or on Modal.
 
 Training reads a dataset v2 output (repo id `revolve/dataset`, episode labels in `meta/episodes`) as it is, and the
-launcher takes explicit arguments: no experiment spec defines a training block on main.
+launcher takes explicit arguments (`./revolve train`, or `launch.start_train` from Python); the manager's experiment
+spec carries the training block of a loop.
 
 ## Inputs
 
@@ -38,7 +39,13 @@ launcher takes explicit arguments: no experiment spec defines a training block o
 ./revolve build training      # the dependency image; nothing is built from source
 ```
 
-Then from Python:
+Then
+```
+./revolve train DATASET --out runs/ckpts/x --steps 2000 --batch-size 16 [--mode finetune_last] [--prev PREV_CKPT]
+                [--backend local|gpu_machine|modal] [--settings '{"scratch": "~/revolve_scratch"}'] [--save-every N] [--val-dataset V]
+```
+starts the job, prints its step, loss and ETA as `PROGRESS {json}` lines and exits 0 when the checkpoint is at `--out` (SIGTERM
+stops the job, exit 143). From Python:
 
 ```
 launch.train(dataset, out, mode=M, steps=N, batch_size=B, backend="local")   # blocks; -> {exit, wall_s, result, dir}

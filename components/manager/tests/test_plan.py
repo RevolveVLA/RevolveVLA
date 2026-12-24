@@ -1,9 +1,11 @@
-"""Unit tests of the loop's state machine (plan.py): next step, skips, stop rules, inputs, held-out guard, outputs."""
+"""Unit tests of the loop's state machine and inputs (plan.py): next step, skips, the stop rule, each step's commands, the held-out
+guard, what a finished step produced, summary.json."""
 import json
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
@@ -11,28 +13,34 @@ from manager import plan as P  # noqa: E402
 
 from revolve_common import specs  # noqa: E402
 
-SPEC = REPO / "specs" / "experiments" / "fridge_mini.yaml"
+SPEC = REPO / "specs" / "experiments" / "fridge_panda_v2.yaml"
+
+
+def experiment(**over):
+    stop = over.pop("stop", None)
+    e = specs.load_experiment(SPEC)
+    return e.model_copy(update={**over, **({"stop": specs.Stop.model_validate(stop)} if stop else {})})
 
 
 @pytest.fixture
-def r():
-    return specs.load_experiment(SPEC)
+def exp():
+    return experiment(max_turns=3, stop={"any": [{"metric": "heldout.success_rate", "ge": 1.0}]})
 
 
 @pytest.fixture
 def paths(tmp_path):
-    return P.Paths(tmp_path / "runs" / "fridge_mini")
+    return P.Paths(tmp_path / "runs" / "fridge_panda_v2")
 
 
 def finish(st, k, step, **outputs):
     st["turns"][k]["steps"][step].update(state="done", outputs=outputs)
 
 
-def drive(st, max_turns, heldout_pass):
-    """Walk the plan with every step succeeding; heldout_pass(k) = turn k's held-out verdict."""
+def drive(st, exp, passed):
+    """Walk the plan with every step succeeding; passed(k) = turn k's held-out first-try passes of 10 rollouts."""
     seen = []
     while True:
-        a = P.next_action(st, max_turns)
+        a = P.next_action(st, exp)
         seen.append(a)
         if a[0] == "stop":
             return seen
@@ -41,118 +49,296 @@ def drive(st, max_turns, heldout_pass):
         elif a[0] == "skip":
             st["turns"][a[1]]["steps"][a[2]]["state"] = "skipped"
         else:
-            finish(st, a[1], a[2], **({"all_pass": heldout_pass(a[1])} if a[2] == "eval_heldout" else {}))
+            out = dict(rollouts=10, first_try_passed=passed(a[1]), passed_with_retries=passed(a[1])) if a[2] == "eval_heldout" else {}
+            finish(st, a[1], a[2], **out)
 
 
-def test_order_and_stop_on_max_turns():
-    st = P.new_state("x", SPEC)
-    seen = drive(st, 3, lambda k: False)
+def test_order_and_stop_on_max_turns(exp):
+    st = P.new_state(exp, SPEC)
+    seen = drive(st, exp, lambda k: 5)
     runs = [(a[1], a[2]) for a in seen if a[0] == "run"]
-    assert runs[:6] == [(0, s) for s in ("generate", "starts", "dataset", "train", "eval_heldout", "eval_probe")]
-    assert runs[6:11] == [(1, s) for s in ("recover", "dataset", "train", "eval_heldout", "eval_probe")]
-    assert runs[11:] == [(2, s) for s in ("recover", "dataset", "train", "eval_heldout")]
-    assert ("skip", 2, "eval_probe", "last turn: no recovery follows") in seen
+    assert runs[:4] == [(0, s) for s in ("datagen", "train", "eval_heldout", "eval_mined")]
+    assert runs[4:11] == [(1, s) for s in ("recover", "dagger", "recipe", "dataset", "train", "eval_heldout", "eval_mined")]
+    assert runs[11:] == [(2, s) for s in ("recover", "dagger", "recipe", "dataset", "train", "eval_heldout")]
+    assert ("skip", 2, "eval_mined", "no turn follows: nothing to mine") in seen
     assert seen[-1] == ("stop", "max_turns") and len(st["turns"]) == 3
 
 
-def test_stop_on_heldout_all_pass():
-    st = P.new_state("x", SPEC)
-    seen = drive(st, 5, lambda k: k == 1)
-    assert seen[-1] == ("stop", "all_pass") and len(st["turns"]) == 2
-    assert st["turns"][1]["steps"]["eval_probe"]["state"] == "skipped"
+def test_stop_when_every_heldout_rollout_passes(exp):
+    st = P.new_state(exp, SPEC)
+    seen = drive(st, exp, lambda k: 10 if k == 1 else 5)
+    assert seen[-1] == ("stop", "condition", "heldout.success_rate ge 1.0 (now 1.000)") and len(st["turns"]) == 2
+    assert st["turns"][1]["steps"]["eval_mined"]["state"] == "skipped"
 
 
-def test_single_turn_and_failed_step():
-    st = P.new_state("x", SPEC)
-    assert drive(st, 1, lambda k: False)[-1] == ("stop", "max_turns")
-    st = P.new_state("x", SPEC)
-    st["turns"][0]["steps"]["generate"]["state"] = "failed"
-    assert P.next_action(st, 3) == ("stop", "failed")
-    st["turns"][0]["steps"]["generate"]["state"] = "running"          # resume: the running step again
-    assert P.next_action(st, 3) == ("run", 0, "generate")
+def test_stop_by_for_turns_and_plateau():
+    e = experiment(max_turns=6, stop={"any": [{"metric": "heldout.success_rate", "ge": 0.8, "for_turns": 2}]})
+    st = P.new_state(e, SPEC)
+    seen = drive(st, e, lambda k: [3, 9, 5, 8, 9, 10][k])
+    assert seen[-1][:2] == ("stop", "condition") and len(st["turns"]) == 5          # 0.8 then 0.9: two turns in a row
+    e = experiment(max_turns=6, stop={"all": [{"metric": "heldout.success_rate", "plateau": {"patience": 1}},
+                                              {"metric": "heldout.success_rate_with_retries", "ge": 0.5}]})
+    st = P.new_state(e, SPEC)
+    seen = drive(st, e, lambda k: [3, 6, 6, 9][k])
+    assert seen[-1][:2] == ("stop", "condition") and len(st["turns"]) == 3          # no rise at turn 2
 
 
-def episode(d, **ep):
-    d.mkdir(parents=True)
-    (d / "episode.json").write_text(json.dumps(ep))
-    return str(d)
+def test_unconfigured_steps_are_skipped(exp):
+    e = experiment(max_turns=2, recovery=specs.Recovery(dagger=exp.recovery.dagger))
+    st = P.new_state(e, SPEC)
+    seen = drive(st, e, lambda k: 5)
+    assert ("skip", 1, "recover", "no recovery.phases in the experiment") in seen
+    assert not [a for a in seen if a[0] == "skip" and a[2] == "dagger"]
+    e = experiment(max_turns=2, recovery=specs.Recovery(phases=exp.recovery.phases))
+    assert ("skip", 1, "dagger", "no recovery.dagger in the experiment") in drive(P.new_state(e, SPEC), e, lambda k: 5)
 
 
-def test_heldout_never_trains(r, paths):
-    ok = [episode(paths.data() / "episodes" / "seed_0_a0", datagen={"seed": 0}),
-          episode(paths.recovery(1) / "200_r0" / "episodes" / "ep_0", recovery={"rollout_seed": 200})]
-    P.check_training_episodes(ok, r.experiment, paths)
-    bad = episode(paths.recovery(1) / "100_r0" / "episodes" / "ep_0", recovery={"rollout_seed": 100})
+def test_eval_mined_only_when_something_reads_it(exp, tmp_path):
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text("sources: {base: {plugin: datagen, manifest: m.json}}\n")
+    e = experiment(max_turns=2, recipe=str(recipe), recovery=specs.Recovery())
+    st = P.new_state(e, SPEC)
+    for s in ("datagen", "train", "eval_heldout"):
+        finish(st, 0, s)
+    assert P.next_action(st, e) == ("skip", 0, "eval_mined", "neither the phase recovery nor the recipe reads it")
+    assert P.next_action(P.new_state(exp, SPEC), exp) == ("run", 0, "datagen")
+
+
+def test_single_turn_and_a_failed_step(exp):
+    e = experiment(max_turns=1)
+    assert drive(P.new_state(e, SPEC), e, lambda k: 5)[-1] == ("stop", "max_turns")
+    st = P.new_state(exp, SPEC)
+    st["turns"][0]["steps"]["datagen"]["state"] = "failed"
+    assert P.next_action(st, exp) == ("stop", "failed")
+
+
+def test_a_resume_tries_failed_steps_again_counting_only_new_attempts(exp):
+    st = P.new_state(exp, SPEC)
+    s = st["turns"][0]["steps"]["datagen"]
+    s.update(state="failed", attempts=[dict(state="failed"), dict(state="failed")])
+    P.reopen(st, exp)
+    assert s["state"] == "pending" and s["since"] == 2 and P.next_action(st, exp) == ("run", 0, "datagen")
+    st["turns"][0]["steps"]["train"].update(state="running")          # a step that was running stays as it is: re-attached
+    P.reopen(st, exp)
+    assert st["turns"][0]["steps"]["train"]["state"] == "running" and "since" not in st["turns"][0]["steps"]["train"]
+
+
+def test_a_raised_max_turns_mines_the_last_turn_again(exp):
+    st = P.new_state(exp, SPEC)
+    e = experiment(max_turns=1, stop={"any": [{"metric": "heldout.success_rate", "ge": 1.0}]})
+    assert drive(st, e, lambda k: 5)[-1] == ("stop", "max_turns")
+    mined = st["turns"][0]["steps"]["eval_mined"]
+    assert mined["state"] == "skipped"
+    P.reopen(st, e)                                                    # nothing changed: the skip holds
+    assert mined["state"] == "skipped"
+    P.reopen(st, exp)                                                  # max_turns 3: a turn follows
+    assert mined["state"] == "pending" and "reason" not in mined and P.next_action(st, exp) == ("run", 0, "eval_mined")
+
+
+def test_a_skipped_step_is_reopened_only_while_nothing_after_it_has_run(exp):
+    """recovery.dagger added with --accept-spec-change: dagger runs if the turn's recipe has not been made yet."""
+    def turn_1(**states):
+        st = P.new_state(exp, SPEC)
+        st["turns"].append(P.new_turn(1))
+        for name, s in states.items():
+            st["turns"][1]["steps"][name].update(state=s)
+        P.reopen(st, exp)
+        return {n: s["state"] for n, s in st["turns"][1]["steps"].items()}
+    assert turn_1(recover="done", dagger="skipped")["dagger"] == "pending"
+    for later in (dict(recipe="done"), dict(recipe="running"), dict(recipe="done", dataset="done", train="done")):
+        assert turn_1(recover="done", dagger="skipped", **later)["dagger"] == "skipped", later
+    assert turn_1(recover="done", dagger="skipped", recipe="failed")["dagger"] == "pending"     # made nothing: retried, after dagger
+    both = turn_1(recover="skipped", dagger="skipped")                  # two in a row, nothing after: both
+    assert (both["recover"], both["dagger"]) == ("pending", "pending")
+
+
+def test_spec_hash_follows_the_component_specs(exp, tmp_path):
+    h = P.spec_hash(SPEC, exp)
+    copy = tmp_path / SPEC.name
+    copy.write_text(SPEC.read_text().replace("steps: 2000", "steps: 3000"))
+    assert P.spec_hash(copy, exp) != h
+    assert P.spec_hash(SPEC, exp) == h and P.new_state(exp, SPEC)["spec_sha256"] == h
+
+
+# ------------------------------------------------------------------ inputs of each step
+def rel(c):
+    return [Path(x).name if "/" in str(x) else str(x) for x in c[2:]]
+
+
+def test_turn_0_commands(exp, paths):
+    st = P.new_state(exp, SPEC)
+    d = P.step_params(st, 0, "datagen", exp, paths)
+    assert d["commands"] == [paths.cmd("datagen", paths.datagen_spec, "all")] and d["specs"][str(paths.datagen_spec)]["out"].endswith("datagen")
+    finish(st, 0, "datagen", dataset=str(paths.datagen / "datasets" / "train"), val_dataset=None)
+    t = P.step_params(st, 0, "train", exp, paths)
+    c = t["commands"][0]
+    assert c[2:5] == ["train", str(paths.datagen / "datasets" / "train"), "--out"] and "--prev" not in c and "--val-dataset" not in c
+    assert c[c.index("--mode") + 1] == "finetune_last" and c[c.index("--backend") + 1] == "gpu_machine"
+    assert json.loads(c[c.index("--settings") + 1]) == {"scratch": "~/revolve_scratch"}
+    e = P.step_params(st, 0, "eval_heldout", exp, paths)
+    assert e["commands"] == [paths.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout")] and e["sets"] == ["heldout"]
+    assert P.step_params(st, 0, "eval_mined", exp, paths)["sets"] == ["train"]
+    assert e["specs"][str(paths.eval_spec(0))]["ckpt"]["path"].endswith("turn_0/ckpt")
+
+
+def test_recovery_only_training_starts_with_the_demonstrations(paths):
+    e = experiment(training=specs.load_experiment(SPEC).training.model_copy(update={"mode": "finetune_recovery_only"}))
+    st = P.new_state(e, SPEC)
+    finish(st, 0, "datagen", dataset="d", val_dataset=None)
+    c = P.step_params(st, 0, "train", e, paths)["commands"][0]
+    assert c[c.index("--mode") + 1] == "finetune_last"                   # turn 0: demonstrations only, nothing to recover from
+    st["turns"].append(P.new_turn(1))
+    finish(st, 1, "dataset", dataset="d", val_dataset=None)
+    c = P.step_params(st, 1, "train", e, paths)["commands"][0]
+    assert c[c.index("--mode") + 1] == "finetune_recovery_only"
+
+
+def test_the_steps_run_this_repos_revolve_whatever_the_shell_exports(exp, paths, monkeypatch):
+    for name in ("REVOLVE_CLI", "REVOLVE_STUB"):
+        monkeypatch.setenv(name, "/tmp/stub")
+    c = P.step_params(P.new_state(exp, SPEC), 0, "datagen", exp, P.Paths(paths.exp))["commands"][0]
+    assert c[1] == str(REPO / "revolve")
+    assert P.step_params(P.new_state(exp, SPEC), 0, "datagen", exp, P.Paths(paths.exp, "/x/stub.py"))["commands"][0][1] == "/x/stub.py"
+
+
+def test_turn_k_chain(exp, paths):
+    st = P.new_state(exp, SPEC)
+    st["turns"].append(P.new_turn(1))
+    r = P.step_params(st, 1, "recover", exp, paths)
+    spec = paths.turn(1) / "specs" / "recover_phases.yaml"
+    assert r["commands"] == [paths.cmd("recover", spec, "collect"), paths.cmd("recover", spec, "run")]      # no `check`
+    assert r["specs"][str(spec)]["from"]["eval"].endswith("turn_0/eval") and r["out"] == str(paths.phases(1))
+    d = P.step_params(st, 1, "dagger", exp, paths)
+    assert d["commands"][0][-2:] == [str(paths.turn(1) / "specs" / "recover_dagger.yaml"), "live"]
+    assert d["specs"][d["commands"][0][-2]]["from"]["eval"] == str(paths.eval_spec(0)).replace(str(REPO) + "/", "")
+    assert P.step_params(st, 1, "recipe", exp, paths)["commands"][0][2:] == [
+        "recipe", str(paths.turn(1) / "specs" / "recipe.yaml"), "materialise"]
+    finish(st, 1, "dataset", dataset=str(paths.dataset(1)), val_dataset=str(paths.dataset(1, "val")))
+    t = P.step_params(st, 1, "train", exp, paths)["commands"][0]
+    assert t[3] == str(paths.dataset(1)) and t[t.index("--prev") + 1] == str(paths.ckpt(0))
+    assert t[t.index("--val-dataset") + 1] == str(paths.dataset(1, "val"))
+
+
+@pytest.fixture
+def ood_exp(tmp_path):
+    """The evaluation has a second held-out set, `ood`, that the success rate is not taken on."""
+    d = yaml.safe_load((REPO / specs.load_experiment(SPEC).eval.spec).read_text())
+    d["sets"]["ood"] = dict(d["sets"]["heldout"], pool={"initial": [800, 809]}, count=5)
+    spec = tmp_path / "eval.yaml"
+    spec.write_text(yaml.safe_dump(d))
+    return experiment(eval=specs.EvalRef(spec=str(spec), heldout=["heldout"]))
+
+
+def test_every_heldout_set_is_kept_out_and_none_is_mined(ood_exp, paths):
+    from manager import bind
+    assert bind.heldout_sets(ood_exp) == ["heldout", "ood"] and bind.mined_sets(ood_exp) == ["train"]
+    assert bind.recipe(ood_exp, paths, 1)["exclude"] == [str(paths.eval(0) / s) for s in ("heldout", "ood")]
+    st = P.new_state(ood_exp, SPEC)
+    heldout = P.step_params(st, 0, "eval_heldout", ood_exp, paths)
+    assert heldout["sets"] == ["heldout"] and heldout["commands"] == [                    # the rate on `heldout`; `ood` is only sampled
+        paths.cmd("evaluate", paths.eval_spec(0), "all", "--set", "heldout"), paths.cmd("evaluate", paths.eval_spec(0), "sample", "--set", "ood")]
+    assert P.step_params(st, 0, "eval_mined", ood_exp, paths)["sets"] == ["train"]
+    st["turns"].append(P.new_turn(1))
+    ood = paths.eval(0) / "ood"
+    (ood / "scene_800").mkdir(parents=True)
+    selection(paths, 1, episode_dir=str(ood / "scene_800" / "episode_0"))
     with pytest.raises(P.HeldoutLeak, match="held-out"):
-        P.check_training_episodes([bad], r.experiment, paths)
-    in_heldout = episode(paths.eval(0) / "heldout" / "x", datagen={"seed": 1})
-    with pytest.raises(P.HeldoutLeak, match="held-out eval dir"):
-        P.check_training_episodes([in_heldout], r.experiment, paths)
-    st = P.new_state("x", SPEC)
-    finish(st, 0, "generate", episodes=ok[:1] + [bad])
-    with pytest.raises(P.HeldoutLeak):
-        P.step_params(st, 0, "dataset", r, paths)
+        P.step_params(st, 1, "dataset", ood_exp, paths)
+    selection(paths, 1, config_seed=800)
+    with pytest.raises(P.HeldoutLeak, match="seed 800"):
+        P.step_params(st, 1, "dataset", ood_exp, paths)
 
 
-def test_recovery_inputs_are_probe_failures_only(r, paths):
-    st = P.new_state("x", SPEC)
-    rel = lambda p: str(p.relative_to(paths.exp.parents[1]))       # noqa: E731 (eval_summary dirs: repo-relative)
-    finish(st, 0, "eval_probe", failures=[dict(seed=200, dir=rel(paths.eval(0) / "probe" / "200_r0"), failed_phase="open")])
+def selection(paths, k, val=True, **item):
+    run = paths.turn(k - 1) / "eval" / "train" / "scene_3"
+    it = dict(kind="phase", episode_dir=str(run), result=str(run / "episode_0.json"), bag=str(run / "bag"), scene=str(run / "scene.yaml"),
+              config_seed=3, passed=True, segment=None) | item
+    (paths.recipe(k)).mkdir(parents=True, exist_ok=True)
+    (paths.recipe(k) / "selection.json").write_text(json.dumps(dict(splits=dict(train=[it], val=[it] if val else []))))
+
+
+def test_dataset_converts_the_selections_splits(exp, paths):
+    st = P.new_state(exp, SPEC)
     st["turns"].append(P.new_turn(1))
-    p = P.step_params(st, 1, "recover", r, paths)
-    assert p["argv"][p["argv"].index("--rollouts") + 1] == str(paths.eval(0) / "probe" / "200_r0")
-    assert P.arg(p, "--phases") == "approach,grasp,open" and P.arg(p, "--episodes-per-failure") == "3"
-    st["turns"][0]["steps"]["eval_probe"]["outputs"]["failures"] = [
-        dict(seed=100, dir=rel(paths.eval(0) / "heldout" / "100_r0"), failed_phase="open")]
-    with pytest.raises(P.HeldoutLeak):
-        P.step_params(st, 1, "recover", r, paths)
-    st["turns"][0]["steps"]["eval_probe"]["outputs"]["failures"] = []
-    assert P.step_params(st, 1, "recover", r, paths) is None            # nothing failed: skipped
+    selection(paths, 1)
+    p = P.step_params(st, 1, "dataset", exp, paths)
+    sel = str(paths.recipe(1) / "selection.json")
+    assert p["datasets"] == {s: str(paths.dataset(1, s)) for s in ("train", "val")} and p["commands"] == [
+        paths.cmd("dataset", "convert", "--selection", sel, "--split", s, "--turn", 1, "--out", paths.dataset(1, s)) for s in ("train", "val")]
+    selection(paths, 1, val=False)
+    assert list(P.step_params(st, 1, "dataset", exp, paths)["datasets"]) == ["train"]
+    finish(st, 1, "dataset", dataset=str(paths.dataset(1)), val_dataset=None)
+    assert "--val-dataset" not in P.step_params(st, 1, "train", exp, paths)["commands"][0]
 
 
-def test_dataset_and_train_chain(r, paths):
-    st = P.new_state("x", SPEC)
-    finish(st, 0, "generate", episodes=[episode(paths.data() / "episodes" / "seed_0_a0", datagen={"seed": 0})])
-    p = P.step_params(st, 0, "dataset", r, paths)
-    assert p["prev_dataset"] is None and p["turn"] == 0
-    finish(st, 0, "dataset", dataset=str(paths.turn(0) / "dataset"))
-    t = P.step_params(st, 0, "train", r, paths)
-    assert t["prev"] is None and t["training"]["mode"] == "finetune_last" and t["training"]["backend"] == "gpu_machine"
+def test_heldout_never_trains(exp, paths):
+    st = P.new_state(exp, SPEC)
     st["turns"].append(P.new_turn(1))
-    finish(st, 1, "recover", episodes=[])
-    assert P.step_params(st, 1, "dataset", r, paths) is None               # no new episodes: reuse turn 0's
-    t = P.step_params(st, 1, "train", r, paths)
-    assert t["dataset"] == str(paths.turn(0) / "dataset") and t["prev"] == str(paths.ckpt(0))
-    finish(st, 1, "recover", episodes=[episode(paths.recovery(1) / "200_r0" / "episodes" / "ep_0", recovery={"rollout_seed": 200})])
-    p = P.step_params(st, 1, "dataset", r, paths)
-    assert p["prev_dataset"] == str(paths.turn(0) / "dataset")
-    e = P.step_params(st, 1, "eval_heldout", r, paths)
-    assert P.arg(e, "--seeds") == "100,101,102,103" and P.arg(e, "--ckpt") == str(paths.ckpt(1))
-    assert P.arg(e, "--starts") == str(paths.starts)
+    held = paths.eval(0) / "heldout"
+    (held / "scene_500").mkdir(parents=True)
+    selection(paths, 1)
+    P.step_params(st, 1, "dataset", exp, paths)                                 # mined scenes are fine
+    for over in (dict(episode_dir=str(held / "scene_500" / "episode_0")), dict(scene=str(held / "scene_500" / "scene.yaml")),
+                 dict(bag=str(held / "x")), dict(config_seed=500)):
+        selection(paths, 1, **over)
+        with pytest.raises(P.HeldoutLeak, match="held-out"):
+            P.step_params(st, 1, "dataset", exp, paths)
+
+
+# ------------------------------------------------------------------ what a finished step produced
+def write(p, doc):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(doc))
+
+
+def test_collect_datagen_recovery_recipe_dataset_train(paths):
+    d = paths.datagen
+    assert P.collect("datagen", dict(out=str(d)))[1] == "no manifest or no train dataset"
+    write(d / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=False), dict(passed=True)]))
+    write(d / "datasets" / "train" / "meta" / "revolve_dataset.json", dict(episodes=2, frames=40))
+    out, err = P.collect("datagen", dict(out=str(d)))
+    assert err is None and out == dict(passed=2, dataset=str(d / "datasets" / "train"), episodes=2, frames=40, val_dataset=None)
+    (d / "datasets" / "val").mkdir()
+    assert P.collect("datagen", dict(out=str(d)))[0]["val_dataset"] == str(d / "datasets" / "val")
+    assert P.collect("recover", dict(out=str(paths.phases(1))))[1] == "no recovery manifest"
+    write(paths.phases(1) / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=False)]))
+    assert P.collect("recover", dict(out=str(paths.phases(1)))) == (dict(episodes=1), None)
+    assert P.collect("recipe", dict(out=str(paths.recipe(1))))[1] == "no selection.json"
+    write(paths.recipe(1) / "selection.json", dict(splits=dict(train=[1, 2], val=[3]), counts=[]))
+    assert P.collect("recipe", dict(out=str(paths.recipe(1))))[0]["items"] == dict(train=2, val=1)
+    turn = dict(datasets={s: str(paths.dataset(1, s)) for s in ("train", "val")})
+    assert P.collect("dataset", turn)[1] == "no dataset summary"
+    for s, n in (("train", 3), ("val", 1)):
+        write(paths.dataset(1, s) / "meta" / "revolve_dataset.json", dict(episodes=n, frames=10 * n))
+    out = P.collect("dataset", turn)[0]
+    assert out["dataset"] == str(paths.dataset(1)) and out["val_dataset"] == str(paths.dataset(1, "val")) and out["episodes"] == 3
+    assert P.collect("train", dict(out=str(paths.ckpt(1))))[1] == "no checkpoint"
+    write(paths.ckpt(1) / "train.json", dict(steps=20, mode="finetune_last", losses=[[10, 1.0], [20, 0.5]]))
+    (paths.ckpt(1) / "config.json").write_text("{}")
+    assert P.collect("train", dict(out=str(paths.ckpt(1))))[0] == dict(ckpt=str(paths.ckpt(1)), steps=20, mode="finetune_last",
+                                                                       final_loss=0.5)
 
 
 def test_collect_eval(paths):
-    d = paths.eval(0) / "probe"
-    d.mkdir(parents=True)
-    row = lambda ok, ph: dict(dir=f"runs/x/{ph}", first_try={"approach": "pass" if ok else "fail"},  # noqa: E731
-                              passed_first_try=ok, failed_phase=None if ok else "approach", passed=ok)
-    (d / "eval_summary.json").write_text(json.dumps(dict(all_pass=False, first_try_passed=1, rollouts=3, table={
-        "200": {"r0": row(True, "a")}, "201": {"r0": row(False, "b")},
-        "202": {"r0": dict(dir="runs/x/c", first_try=None, passed_first_try=False, failed_phase=None)}})))
-    out, err = P.collect("eval_probe", dict(watch=str(d)), paths)
-    assert err is None and out["all_pass"] is False
-    assert out["failures"] == [dict(seed=201, dir="runs/x/b", failed_phase="approach")]   # stack errors are not recovered
-    assert out["table"]["201"]["r0"] == {"approach": "fail"}
-    assert P.collect("eval_heldout", dict(watch=str(paths.eval(0) / "heldout")), paths)[1] == "no eval_summary.json"
+    row = lambda n, k, done=True: dict(rollouts=n, first_try_passed=k, first_try_pass_rate=k / n, passed_with_retries=k + 1,  # noqa: E731
+                                       stack_errors=0, complete=done)
+    p = dict(out=str(paths.eval(0)), sets=["heldout"])
+    assert P.collect("eval_heldout", p)[1].startswith("incomplete evaluation")
+    write(paths.eval(0) / "summary.json", dict(checkpoint=dict(id="abc"), sets=dict(heldout=row(10, 4), a=row(5, 5), b=row(5, 0, False))))
+    out, err = P.collect("eval_heldout", p)
+    assert err is None and (out["rollouts"], out["first_try_passed"], out["passed_with_retries"], out["checkpoint"]) == (10, 4, 5, "abc")
+    out, err = P.collect("eval_mined", dict(p, sets=["a", "heldout"]))              # several sets are pooled
+    assert err is None and (out["rollouts"], out["first_try_passed"]) == (15, 9) and out["sets"]["a"]["first_try_pass_rate"] == 1.0
+    assert "['b']" in P.collect("eval_mined", dict(p, sets=["a", "b"]))[1]
 
 
-def test_summary(paths):
-    st = P.new_state("x", SPEC)
-    finish(st, 0, "eval_heldout", all_pass=True, first_try_passed=4, rollouts=4, table={"100": {"r0": {"approach": "pass"}}})
-    st["turns"][0]["steps"]["train"]["attempts"] = [dict(state="failed", error="exit 1", wall_s=3.0),
-                                                     dict(state="succeeded", wall_s=5.0)]
+def test_summary(exp, paths):
+    st = P.new_state(exp, SPEC)
+    finish(st, 0, "eval_heldout", rollouts=4, first_try_passed=3, passed_with_retries=4, sets={"heldout": {}})
+    finish(st, 0, "datagen", dataset="d", episodes=4, frames=9)
+    st["turns"][0]["steps"]["train"]["attempts"] = [dict(state="failed", error="exit 1", wall_s=3.0), dict(state="succeeded", wall_s=5.0)]
     P.save(st, paths)
     s = json.loads((paths.exp / "summary.json").read_text())
-    assert s["turns"][0]["heldout"]["all_pass"] is True
+    assert s["turns"][0]["heldout"]["heldout.success_rate"] == 0.75 and s["turns"][0]["data"]["episodes"] == 4
     assert s["turns"][0]["steps"]["train"] == dict(state="pending", attempts=2, wall_s=8.0, error=None, reason=None)
-    assert json.loads((paths.exp / "state.json").read_text())["spec_sha256"] == P.sha256(SPEC)
+    assert json.loads((paths.exp / "state.json").read_text())["spec_sha256"] == P.spec_hash(SPEC, exp)

@@ -52,23 +52,52 @@ def step_name(exp, k, step, n):
     return f"{exp}-t{k}-{step}-a{n}"
 
 
-def alive(pid, marker):
-    """A process `pid` whose command line holds `marker` (a pid may be reused) and that is not a zombie."""
+def argv_of(pid) -> list[str]:
+    """The command line of a live process; [] for one that is gone, a zombie or unreadable."""
     try:
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
-        return marker in cmdline and Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, TypeError, IndexError):
-        return False
+        if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            return []
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")[:-1]
+    except (OSError, IndexError):
+        return []
 
 
-def pids_with(marker):
-    """The live processes (not this one) whose command line holds `marker`."""
-    return [pid for pid in map(int, filter(str.isdigit, os.listdir("/proc"))) if pid != os.getpid() and alive(pid, marker)]
+def alive(pid, arg):
+    """A live process `pid` started with the argument `arg` (a pid may be reused)."""
+    return arg in argv_of(pid)
+
+
+def is_wrapper(pid, job_dir):
+    """The step's wrapper, as spawn() starts it: exactly, so a `tail -f` of the job's files is not taken for it."""
+    return argv_of(pid)[1:5] == ["-m", "revolve_common.wrapper", "--job-dir", str(job_dir)]
+
+
+def is_step(pid, job_dir):
+    """The step's own process, as the wrapper starts it (the job's command)."""
+    return argv_of(pid)[1:] == ["-m", "manager.steps", str(job_dir)]
+
+
+def all_pids():
+    return map(int, filter(str.isdigit, os.listdir("/proc")))
 
 
 def wrapper_of(job_dir):
     """The pid of the step's wrapper, found by its command line: the job dir names it even when the manager died before saving the pid."""
-    return next(iter(pids_with(f"revolve_common.wrapper\0--job-dir\0{job_dir}\0")), None)
+    return next((pid for pid in all_pids() if is_wrapper(pid, job_dir)), None)
+
+
+def step_groups(job_dir) -> set[int]:
+    """The process groups of a step: its wrapper's and its own (the wrapper starts manager.steps in a session of its own). Only those
+    two processes count, and only as the leader of their group: nothing else that names the job dir is touched."""
+    found = set()
+    for pid in all_pids():
+        if is_wrapper(pid, job_dir) or is_step(pid, job_dir):
+            try:
+                if os.getpgid(pid) == pid:
+                    found.add(pid)
+            except OSError:
+                pass
+    return found
 
 
 def spawn(job_dir, grace_s=None):
@@ -83,20 +112,25 @@ def spawn(job_dir, grace_s=None):
 
 def stop_step(att, grace_s=None):
     """Cancel a step: SIGTERM to its wrapper, which cancels the commands and kills them after its grace; the manager waits a little
-    longer (`grace_s`, default GRACE_S + 15), then whatever of the step is left (the wrapper's group, and the step's own: the wrapper
-    starts it in a session of its own) gets SIGKILL."""
+    longer (`grace_s`, default GRACE_S + 15), then whatever is left in the step's two process groups gets SIGKILL."""
     grace_s = grace_s or GRACE_S + 15
     jd = att["job_dir"]
-    pid = att.get("pid") or wrapper_of(jd)
-    if alive(pid, jd):
-        os.kill(pid, signal.SIGTERM)
-        end = time.time() + grace_s
-        while alive(pid, jd) and time.time() < end:
-            time.sleep(0.2)
-    for left in pids_with(jd):
+    groups = step_groups(jd)                    # before the SIGTERM: a leader may end and leave members of its group behind
+    pid = att.get("pid")
+    if not is_wrapper(pid, jd):
+        pid = wrapper_of(jd)
+    if pid:
         try:
-            os.killpg(os.getpgid(left), signal.SIGKILL)
-        except ProcessLookupError:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        end = time.time() + grace_s
+        while is_wrapper(pid, jd) and time.time() < end:
+            time.sleep(0.2)
+    for pgid in groups | step_groups(jd):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:                         # the group is empty, or (another user's) not ours to kill
             pass
 
 
@@ -240,7 +274,7 @@ class Manager:
         if proc:
             return proc.poll() is None
         att["pid"] = att["pid"] or wrapper_of(att["job_dir"])         # a crash between Popen and the pid's save
-        return alive(att["pid"], att["job_dir"])
+        return is_wrapper(att["pid"], att["job_dir"])
 
     def watch(self, att, step=None):
         jd, name = Path(att["job_dir"]), Path(att["job_dir"]).name

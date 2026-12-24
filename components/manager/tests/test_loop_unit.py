@@ -1,6 +1,6 @@
 """Unit tests of loop.py's step processes: a step's wrapper that is gone (or never ran) is an attempt that did not succeed; a stalled
 or cancelled one is killed; the GPU preflight (mocked) stops the experiment before a GPU step and while one runs, leaving the step
-resumable; an edited spec is refused until --accept-spec-change. The processes are a real `python -c sleep` named like a wrapper."""
+resumable; an edited spec is refused until --accept-spec-change. The processes are real step wrappers with a sleeping command."""
 import shutil
 import subprocess
 import sys
@@ -19,21 +19,36 @@ from revolve_common import job as J  # noqa: E402
 from revolve_common import specs  # noqa: E402
 
 SPEC = REPO / "specs" / "experiments" / "fridge_panda_v2.yaml"
-SLEEP = "import time; time.sleep(60)"
+
+
+def sleeping_job(jd, seconds=60, command=None):
+    """job.json of a step whose command sleeps (`command`: another one)."""
+    command = command or [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+    J.write_model(Path(jd) / J.JOB, J.Job(id="j", component="test", command=[sys.executable, "-m", "manager.steps", str(jd)],
+                                          params={"commands": [command]}))
+
+
+def until(what, wait_s=20.0):
+    end = time.time() + wait_s
+    while not what():
+        assert time.time() < end, "timed out"
+        time.sleep(0.05)
 
 
 @pytest.fixture
 def procs():
+    """Real step wrappers (spawn) with a sleeping command."""
     made = []
 
-    def start(jd):
-        p = subprocess.Popen([sys.executable, "-c", SLEEP, str(jd)], start_new_session=True)     # the job dir is in its command line
-        made.append(p)
-        while not L.alive(p.pid, str(jd)):                  # until it has exec'd
-            time.sleep(0.01)
+    def start(jd, seconds=60):
+        sleeping_job(jd, seconds)
+        p = L.spawn(jd)
+        made.append((p, jd))
+        until(lambda: (J.read_status(jd) or J.Status(job_id="j")).pid and L.is_wrapper(p.pid, jd))
         return p
     yield start
-    for p in made:
+    for p, jd in made:
+        L.stop_step(dict(pid=p.pid, job_dir=str(jd)), grace_s=5)
         p.kill()
         p.wait()
 
@@ -68,29 +83,67 @@ def attempt(manager, jd, pid, k=0, step="datagen"):
     return att
 
 
-def test_alive_needs_the_job_dir_in_the_command_line(procs, tmp_path):
-    p = procs(tmp_path / "job")
-    assert L.alive(p.pid, str(tmp_path / "job")) and not L.alive(p.pid, str(tmp_path / "other")) and not L.alive(None, "x")
-    p.kill()
-    p.wait()
-    assert not L.alive(p.pid, str(tmp_path / "job"))
+def test_only_the_wrapper_and_the_steps_own_process_are_the_steps(procs, tmp_path):
+    jd = tmp_path / "j"
+    p = procs(jd)
+    step = J.read_status(jd).pid
+    until(lambda: L.is_step(step, jd))
+    assert L.is_wrapper(p.pid, jd) and L.wrapper_of(str(jd)) == p.pid and L.step_groups(str(jd)) == {p.pid, step}
+    assert not L.is_wrapper(p.pid, tmp_path / "other") and not L.is_step(None, jd) and L.wrapper_of(str(tmp_path / "other")) is None
+    assert L.alive(p.pid, "--no-http") and not L.alive(p.pid, "no-http")             # a whole argument, not a part of one
 
 
-def test_stop_step_cancels_the_wrapper_then_kills_it(procs, tmp_path):
-    p = procs(tmp_path / "j")
-    L.stop_step(dict(pid=p.pid, job_dir=str(tmp_path / "j")), grace_s=5)
-    assert p.wait(timeout=5) == -15                          # SIGTERM was enough
-    stubborn = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                                 "time.sleep(60)", str(tmp_path / "k")], start_new_session=True)
-    time.sleep(0.5)
-    L.stop_step(dict(pid=stubborn.pid, job_dir=str(tmp_path / "k")), grace_s=0.5)
-    assert stubborn.wait(timeout=5) == -9
+def bystander(tmp_path, *args):
+    """A process of the user's that names the step's files, in a group of its own: e.g. `tail -f <job dir>/stdout.log`."""
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *map(str, args)], start_new_session=True)
+    until(lambda: L.alive(p.pid, str(args[0])))
+    return p
+
+
+def test_a_stop_leaves_other_processes_that_name_the_job_dir_alone(procs, tmp_path):
+    jd = tmp_path / "j"
+    others = [bystander(tmp_path, jd), bystander(tmp_path, jd / "stdout.log"),
+              bystander(tmp_path, "-m", "revolve_common.wrapper", "--job-dir", jd),      # the same words, not the wrapper's argv
+              bystander(tmp_path, "-m", "manager.steps", jd)]
+    try:
+        p = procs(jd)
+        L.stop_step(dict(pid=p.pid, job_dir=str(jd)), grace_s=10)
+        assert p.wait(timeout=5) is not None
+        time.sleep(0.2)
+        assert [o.poll() for o in others] == [None] * 4
+        L.stop_step(dict(pid=others[0].pid, job_dir=str(jd)), grace_s=1)             # a reused pid: not signalled either
+        assert others[0].poll() is None
+    finally:
+        for o in others:
+            o.kill()
+            o.wait()
+
+
+def test_a_process_that_may_not_be_killed_does_not_abort_the_stop(procs, monkeypatch, tmp_path):
+    jd = tmp_path / "j"
+    p = procs(jd)
+
+    def refused(*a):
+        raise PermissionError(1, "Operation not permitted")
+    with monkeypatch.context() as m:
+        m.setattr(L.os, "killpg", refused)
+        m.setattr(L.os, "kill", refused)
+        L.stop_step(dict(pid=p.pid, job_dir=str(jd)), grace_s=0.3)
+    assert p.poll() is None
 
 
 STUBBORN = """
 import subprocess, signal, sys, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)      # a command that only SIGKILL ends, and the grandchild it starts
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+open(sys.argv[1], "w").write(str(child.pid))
+time.sleep(300)
+"""
+LEAVES_ONE = """
+import subprocess, signal, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+time.sleep(0.5)
 open(sys.argv[1], "w").write(str(child.pid))
 time.sleep(300)
 """
@@ -109,15 +162,15 @@ def gone(pid, wait_s=5.0):
     return False
 
 
-def stubborn_step(tmp_path, grace_s):
-    """A step whose command (and the grandchild it starts) ignores SIGTERM -> (the wrapper's Popen, the grandchild's pid, the job dir)."""
+def stubborn_step(tmp_path, grace_s=None, script_text=STUBBORN):
+    """A step whose command starts a grandchild and, with STUBBORN, both ignore SIGTERM -> (the wrapper, the grandchild's pid, the
+    job dir)."""
     jd = tmp_path / "job"
     script, pidfile = tmp_path / "stubborn.py", tmp_path / "grandchild.pid"
-    script.write_text(STUBBORN)
-    J.write_model(jd / J.JOB, J.Job(id="j", component="test", command=[sys.executable, str(script), str(pidfile), str(jd)]))
+    script.write_text(script_text)
+    sleeping_job(jd, command=[sys.executable, str(script), str(pidfile)])
     wrapper = L.spawn(jd, grace_s)
-    while not pidfile.is_file() or not pidfile.read_text():
-        time.sleep(0.05)
+    until(lambda: pidfile.is_file() and pidfile.read_text())
     return wrapper, int(pidfile.read_text()), jd
 
 
@@ -130,60 +183,46 @@ def test_a_cancelled_step_leaves_nothing_behind_after_the_grace(tmp_path):
 def test_the_manager_kills_the_steps_own_group_when_the_wrapper_is_slower(tmp_path):
     wrapper, grandchild, jd = stubborn_step(tmp_path, grace_s=300)          # the wrapper would wait five minutes
     L.stop_step(dict(pid=wrapper.pid, job_dir=str(jd)), grace_s=1)
-    assert wrapper.wait(timeout=5) is not None and gone(grandchild) and not L.pids_with(str(jd))
+    assert wrapper.wait(timeout=5) is not None and gone(grandchild) and not L.step_groups(str(jd))
+
+
+def test_a_grandchild_that_outlives_the_steps_leader_is_killed(tmp_path):
+    """The command ends on the SIGTERM, so manager.steps and the wrapper end too; what stays in the step's group still gets SIGKILL."""
+    wrapper, grandchild, jd = stubborn_step(tmp_path, script_text=LEAVES_ONE)
+    L.stop_step(dict(pid=wrapper.pid, job_dir=str(jd)), grace_s=20)
+    assert wrapper.wait(timeout=5) is not None and gone(grandchild)
 
 
 def test_a_stalled_step_is_killed_with_its_children(manager, monkeypatch, tmp_path):
     monkeypatch.setattr(L, "GRACE_S", 1.0)
-    jd = tmp_path / "job"
-    script, pidfile = tmp_path / "stubborn.py", tmp_path / "grandchild.pid"
-    script.write_text(STUBBORN)
-    J.write_model(jd / J.JOB, J.Job(id="j", component="test", command=[sys.executable, str(script), str(pidfile), str(jd)]))
-    wrapper = L.spawn(jd)
+    wrapper, grandchild, jd = stubborn_step(tmp_path)
     manager.procs[wrapper.pid] = wrapper
-    while not pidfile.is_file() or not pidfile.read_text():
-        time.sleep(0.05)
     manager.e = manager.e.model_copy(update={"stall_timeout_s": 0.5})
     att = attempt(manager, jd, wrapper.pid)
     manager.watch(att, "datagen")
-    assert att["state"] == "stalled" and gone(int(pidfile.read_text())) and not L.pids_with(str(jd))
+    assert att["state"] == "stalled" and gone(grandchild) and not L.step_groups(str(jd))
 
 
-def test_the_wrapper_gets_a_grace_longer_than_the_slowest_teardown(tmp_path):
+def test_the_wrapper_gets_a_grace_longer_than_the_slowest_teardown(procs, tmp_path):
     assert L.GRACE_S > 20 + 20                                          # training stops its container with a 20 s timeout
-    jd = tmp_path / "job"
-    J.write_model(jd / J.JOB, J.Job(id="j", component="test", command=[sys.executable, "-c", "import time; time.sleep(60)", str(jd)]))
-    w = L.spawn(jd)
-    try:
-        while not L.alive(w.pid, "--grace-s"):
-            time.sleep(0.05)
-        args = Path(f"/proc/{w.pid}/cmdline").read_bytes().decode().split("\0")
-        assert float(args[args.index("--grace-s") + 1]) == L.GRACE_S and "--no-http" in args
-        assert L.wrapper_of(str(jd)) == w.pid
-    finally:
-        L.stop_step(dict(pid=w.pid, job_dir=str(jd)), grace_s=5)
+    w = procs(tmp_path / "job")
+    args = L.argv_of(w.pid)
+    assert float(args[args.index("--grace-s") + 1]) == L.GRACE_S and "--no-http" in args
 
 
-def sleeping_step(tmp_path, seconds):
-    jd = tmp_path / "job"
-    J.write_model(jd / J.JOB, J.Job(id="j", component="test", command=[sys.executable, "-c", f"import time; time.sleep({seconds})", str(jd)]))
-    wrapper = L.spawn(jd)
-    while L.wrapper_of(str(jd)) is None:
-        time.sleep(0.05)
-    return wrapper, jd
-
-
-def test_a_wrapper_whose_pid_was_never_saved_is_re_attached(manager, tmp_path):
+def test_a_wrapper_whose_pid_was_never_saved_is_re_attached(manager, procs, tmp_path):
     """The manager died between starting the wrapper and saving its pid: the resume finds it by its job dir, not a lost step run twice."""
-    wrapper, jd = sleeping_step(tmp_path, 1.5)
+    jd = tmp_path / "job"
+    wrapper = procs(jd, 1.5)
     att = attempt(manager, jd, None)
     manager.watch(att, "datagen")
     assert att["state"] == "succeeded" and att["pid"] == wrapper.pid
     wrapper.wait(timeout=5)
 
 
-def test_a_stop_cancels_a_wrapper_whose_pid_was_never_saved(tmp_path):
-    wrapper, jd = sleeping_step(tmp_path, 60)
+def test_a_stop_cancels_a_wrapper_whose_pid_was_never_saved(procs, tmp_path):
+    jd = tmp_path / "job"
+    wrapper = procs(jd)
     L.stop_step(dict(pid=None, job_dir=str(jd)), grace_s=20)
     assert wrapper.wait(timeout=5) is not None
 
@@ -222,14 +261,13 @@ def test_the_result_of_a_step_that_ended_is_read(manager, tmp_path):
 
 def test_a_step_without_progress_is_stalled_and_cancelled(manager, procs, tmp_path):
     jd = tmp_path / "job"
-    jd.mkdir()
     p = procs(jd)
     manager.procs[p.pid] = p
     manager.e = manager.e.model_copy(update={"stall_timeout_s": 0.3})
     att = attempt(manager, jd, p.pid)
     manager.watch(att, "datagen")
     assert att["state"] == "stalled" and "no progress" in att["error"]
-    assert p.wait(timeout=5) == -15
+    assert p.wait(timeout=5) == 128 + 15
 
 
 def test_gpu_preflight_before_a_gpu_step(manager, monkeypatch):
@@ -254,14 +292,13 @@ def test_no_preflight_for_cpu_steps_and_remote_training(manager, monkeypatch):
 
 def test_gpu_dies_while_a_step_runs(manager, procs, monkeypatch, tmp_path):
     jd = tmp_path / "job"
-    jd.mkdir()
     p = procs(jd)
     manager.procs[p.pid] = p
     gpu_answers(monkeypatch, ["nvidia-smi reports 'requires reset'"])
     att = attempt(manager, jd, p.pid)
     with pytest.raises(L.GpuUnhealthy, match="requires reset"):
         manager.watch(att, "eval_heldout")
-    assert att["state"] == "gpu_unhealthy" and p.wait(timeout=5) == -15          # the step was cancelled
+    assert att["state"] == "gpu_unhealthy" and p.wait(timeout=5) == 128 + 15     # the step was cancelled
 
 
 def test_a_changed_spec_is_refused_until_accepted(tmp_path, monkeypatch):

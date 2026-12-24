@@ -84,8 +84,8 @@ process in a session of its own that outlives the manager: a restarted manager (
 `result.json` (the wrapper runs without its HTTP server: the manager reads its `status.json`, progress and last line). A
 restarted manager finds a step whose pid it never saved by its job directory, so a crash between starting a step and saving it
 runs nothing twice. A step with no progress line and no new file under its output for `stall_timeout_s` is cancelled: SIGTERM to its
-wrapper, which cancels the commands and kills them after 60 s, then SIGKILL for whatever is left, the step's own process group
-included. A failed or stalled step is retried once (the components resume from their state), then the experiment stops as
+wrapper, which cancels the commands and kills them after 60 s, then SIGKILL for whatever is left in the wrapper's and the step's
+process groups (nothing else is touched, whatever its command line names). A failed or stalled step is retried once (the components resume from their state), then the experiment stops as
 `failed`; `resume` tries a failed step again, twice more. Raising `max_turns` of a finished experiment (`resume
 --accept-spec-change`) mines the last turn it had skipped and goes on. A GPU in a broken state (`nvidia-smi`
 shows `ERR!`) stops it as `gpu_unhealthy` before the step: `resume` after a reboot. An edited experiment or component spec is refused on

@@ -75,7 +75,7 @@ def log_of(name):
 
 def processes(name):
     """The live processes of this experiment (the manager, its wrappers and steps): their command lines name its run dir."""
-    return [pid for pid in map(int, filter(str.isdigit, os.listdir("/proc"))) if loop.alive(pid, f"runs/{name}/")]
+    return [pid for pid in loop.all_pids() if pid != os.getpid() and any(f"runs/{name}/" in a for a in loop.argv_of(pid))]
 
 
 @pytest.fixture
@@ -98,7 +98,8 @@ def test_three_turns_recovery_kill_resume_stop_condition(monkeypatch, capsys, cl
         a = st["turns"][1]["steps"]["train"]["attempts"] if len(st["turns"]) > 1 else []
         return bool(a) and "step" in (a[-1].get("progress") or {})
     st = wait(t1_training, name)
-    pid = st["turns"][1]["steps"]["train"]["attempts"][0]["pid"]
+    att = st["turns"][1]["steps"]["train"]["attempts"][0]
+    pid = att["pid"]
     capsys.readouterr()
     cli.status(name)
     out = capsys.readouterr().out
@@ -106,7 +107,7 @@ def test_three_turns_recovery_kill_resume_stop_condition(monkeypatch, capsys, cl
 
     os.kill(cli.manager_pid(loop.P.Paths(REPO / "runs" / name)), signal.SIGKILL)   # the manager dies mid-job; the step keeps running
     time.sleep(1)
-    assert loop.alive(pid, f"/{name}/") and cli.manager_pid(loop.P.Paths(REPO / "runs" / name)) is None
+    assert loop.is_wrapper(pid, att["job_dir"]) and cli.manager_pid(loop.P.Paths(REPO / "runs" / name)) is None
     assert cli.start(name, resume=True) == 0
     st = wait(finished, name)
     log = log_of(name)
@@ -147,7 +148,7 @@ def test_stall_kill_retry_and_max_turns(monkeypatch, cleanup):
     assert st["status"] == "done" and st["stop_reason"] == "max_turns", log_of(name)[-3000:]
     tr = st["turns"][0]["steps"]["train"]["attempts"]
     assert [a["state"] for a in tr] == ["stalled", "succeeded"]
-    assert not loop.alive(tr[0]["pid"], tr[0]["job_dir"])                 # the stalled step was cancelled
+    assert not loop.is_wrapper(tr[0]["pid"], tr[0]["job_dir"])            # the stalled step was cancelled
     rc = st["turns"][1]["steps"]["recipe"]["attempts"]
     assert [a["state"] for a in rc] == ["failed", "succeeded"] and rc[0]["error"] == "exit 1"
     assert st["turns"][1]["steps"]["eval_mined"]["state"] == "skipped" and len(st["turns"]) == 2     # the last turn
@@ -201,9 +202,9 @@ def test_stop_cancels_the_running_step(monkeypatch, cleanup):
     spec = experiment(name, 2, dict(durations={"t0/datagen": 60}), monkeypatch)
     assert cli.start(str(spec), resume=False) == 0
     st = wait(lambda s: s["turns"][0]["steps"]["datagen"]["attempts"] and s["turns"][0]["steps"]["datagen"]["attempts"][0]["pid"], name)
-    pid = st["turns"][0]["steps"]["datagen"]["attempts"][0]["pid"]
+    att = st["turns"][0]["steps"]["datagen"]["attempts"][0]
     assert cli.stop(name) == 0
-    assert not loop.alive(pid, f"/{name}/") and not processes(name)
+    assert not loop.is_wrapper(att["pid"], att["job_dir"]) and not processes(name)
     st = state(name)
     assert st["status"] == "stopped" and st["turns"][0]["steps"]["datagen"]["state"] == "pending"
     assert st["turns"][0]["steps"]["datagen"]["attempts"][0]["state"] == "stopped"

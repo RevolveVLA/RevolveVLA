@@ -11,7 +11,7 @@ from revolve_common.supervision import Supervisor, build
 
 from . import failures
 from .registry import REGISTRY
-from .robot import Arm, arm_of
+from .robot import Arm, arm_of, hand_of
 from .spec import RecoverySpec, check_task
 
 
@@ -27,7 +27,8 @@ def supervisor_of(spec: RecoverySpec, task: specs.Resolved, arm: Arm) -> Supervi
     """The spec's triggers over the task (SpecError naming the yaml path when they do not fit)."""
     check_task(spec, [p.name for p in task.task.phases])
     try:
-        return build(spec.triggers, task, arm_joints=arm.joints, path="triggers")
+        return build(spec.triggers, task, arm_joints=arm.joints, path="triggers",
+                     hand_joints=hand_of(spec.robot, specs.REPO_SPECS))
     except specs.SpecError as e:
         raise SpecError(str(e)) from None
 

@@ -10,9 +10,10 @@ from: {eval: specs/eval/fridge_smolvla_dagger.yaml}
 live:
   plugin: dagger
   triggers:                                    # the first to fire hands over to the expert: mistakes, not a stall or a timer
-    - {plugin: near_miss, finger: panda_finger_joint1, distance: "approach.done[0]", contacts: "grasp.done[0]"}
-    - {plugin: retry_loop, finger: panda_finger_joint1, contacts: "grasp.done[0]"}
-    - {plugin: lost_grip, finger: panda_finger_joint1, contacts: "grasp.done[0]"}
+    # closed / empty: openings of the Panda's finger joint (open 0.04, about 0.0055 on the handle)
+    - {plugin: near_miss, finger: panda_finger_joint1, closed: 0.02, empty: 0.004, distance: "approach.done[0]", contacts: "grasp.done[0]"}
+    - {plugin: retry_loop, finger: panda_finger_joint1, closed: 0.02, empty: 0.004, contacts: "grasp.done[0]"}
+    - {plugin: lost_grip, finger: panda_finger_joint1, closed: 0.02, empty: 0.004, contacts: "grasp.done[0]"}
     - {plugin: condition, value: sanity.robot_contacts, op: gt, threshold: 0, for_s: 0.2}
     - {plugin: condition, value: sanity.penetration, op: gt, threshold: 0.01, for_s: 0.2}
   rules:                                       # revolve_common.episode_rules: how long, not what

@@ -1,5 +1,6 @@
 """retry_loop: the hand closed on nothing `count` times in a row without ever holding (and without the phase advancing).
-`{plugin: retry_loop, finger: panda_finger_joint1, contacts: "grasp.done[0]", count: 3}` (supervision/grip.py)."""
+`{plugin: retry_loop, finger: panda_finger_joint1, closed: 0.02, empty: 0.004, contacts: "grasp.done[0]", count: 3}`
+(supervision/grip.py)."""
 from __future__ import annotations
 
 from pydantic import Field

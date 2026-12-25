@@ -1,6 +1,7 @@
 """near_miss: the hand closed near the target and held nothing for `for_s` seconds.
-`{plugin: near_miss, finger: panda_finger_joint1, distance: "approach.done[0]", near: 0.2, contacts: "grasp.done[0]"}`; `distance` = a
-value key that is the hand's distance to the target, `near` its limit [m]; the finger and grip keys: supervision/grip.py."""
+`{plugin: near_miss, finger: panda_finger_joint1, closed: 0.02, empty: 0.004, distance: "approach.done[0]", near: 0.2,
+contacts: "grasp.done[0]"}`; `distance` = a value key that is the hand's distance to the target, `near` its limit [m]; the finger
+and grip keys: supervision/grip.py."""
 from __future__ import annotations
 
 from ...specs import SpecError

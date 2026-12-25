@@ -139,9 +139,10 @@ def parse(model, spec, path: str):
 
 
 def build(specs: Sequence[Mapping], task, *, arm_joints: Iterable[str] | None = None, hz: float = 10.0,
-          path: str = "triggers") -> Supervisor:
+          path: str = "triggers", hand_joints: Iterable[str] | None = None) -> Supervisor:
     """A Supervisor of the trigger specs (priority = list order), checked against `task` (a specs.Task / Resolved).
-    `arm_joints`: the robot's arm joint names (stall's `joints: arm`; default: every joint that is not a gripper's)."""
+    `arm_joints`: the robot's arm joint names (stall's `joints: arm`; default: every joint that is not a gripper's).
+    `hand_joints`: the robot's hand joint names: a spec that reads another one (`check_hand`) is refused."""
     info = TaskInfo.of(task)
     built = []
     for i, spec in enumerate(specs):
@@ -153,6 +154,8 @@ def build(specs: Sequence[Mapping], task, *, arm_joints: Iterable[str] | None = 
         unknown = [p for p in params.phases or () if p not in info.phases]
         if unknown:
             raise SpecError(f"{at}.phases: unknown phase {unknown} (phases: {', '.join(info.phases)})")
+        if hand_joints is not None and hasattr(params, "check_hand"):
+            params.check_hand(frozenset(hand_joints), at)
         built.append(cls(params, info, arm_joints=None if arm_joints is None else frozenset(arm_joints), path=at))
     return Supervisor(built, hz)
 

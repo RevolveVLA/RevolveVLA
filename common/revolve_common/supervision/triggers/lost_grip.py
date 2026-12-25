@@ -1,5 +1,6 @@
 """lost_grip: the hand held the target, then has not for `for_s` seconds while the phase is not done.
-`{plugin: lost_grip, finger: panda_finger_joint1, contacts: "grasp.done[0]", for_s: 0.5}` (supervision/grip.py)."""
+`{plugin: lost_grip, finger: panda_finger_joint1, closed: 0.02, empty: 0.004, contacts: "grasp.done[0]", for_s: 0.5}`
+(supervision/grip.py)."""
 from __future__ import annotations
 
 from ..core import Held, Tick

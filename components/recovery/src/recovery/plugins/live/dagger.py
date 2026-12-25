@@ -34,7 +34,7 @@ from revolve_common.supervision import LiveSource, build
 
 from ...core.interfaces import Drive, LiveContext
 from ...core.registry import REGISTRY
-from ...core.robot import arm_of
+from ...core.robot import arm_of, hand_of
 from ...core.scan import load_task
 from . import handback as hb
 from . import rules as episode
@@ -114,7 +114,7 @@ class DAgger:
     def make_supervisor(self):
         try:
             return build(self.triggers, load_task(self.spec), arm_joints=arm_of(self.spec.robot, specs.REPO_SPECS).joints,
-                         path="live.triggers")
+                         path="live.triggers", hand_joints=hand_of(self.spec.robot, specs.REPO_SPECS))
         except specs.SpecError as e:
             raise SpecError(str(e)) from None
 

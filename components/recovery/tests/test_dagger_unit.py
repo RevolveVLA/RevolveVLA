@@ -219,3 +219,12 @@ def test_an_expert_that_judges_its_clip_and_raises_has_it_dropped_even_when_the_
         return recorder.finish({"episode": 0, "result": client.wait_files(0)})
     assert flags_of("judging", judges=True)["dropped"] == "the expert raised RuntimeError: planner died"
     assert "dropped" not in flags_of("plain")                                     # moveit_takeover's kind: as before
+
+
+def test_a_grip_trigger_on_a_joint_the_robots_hand_does_not_have_is_refused_at_validation():
+    grip = {"plugin": "lost_grip", "finger": "panda_finger_jont1", "closed": 0.02, "empty": 0.004}
+    spec = spec_of(triggers=[grip])
+    with pytest.raises(SpecError, match="not a joint of the robot's hand \\(panda_finger_joint1\\)"):
+        REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+    spec = spec_of(triggers=[{**grip, "finger": "panda_finger_joint1"}])
+    REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)

@@ -24,6 +24,7 @@ MIN_BACKOFF_M = 0.05        # less than this is no back-off: the clip is dropped
 PLANNING_S = 30.0           # wall time one takeover may spend planning
 REGRASPS = 2                # tries after a first grasp that came up empty or was lost in the pull
 HELD_S, LOST_S = 0.3, 0.3   # both fingers on the handle / not, this long [sim s]
+AT_BAR_M = 0.02             # the TCP this close to its grasp pose is on the bar (the pre-grasp is 0.10 back from it)
 
 
 class Correcting:
@@ -58,10 +59,11 @@ class Correcting:
                 if attempt == 0:
                     self.moved = moved
                     self.touches.watch()
-                self.reach_again()
+                if not self.reach_again():
+                    self.mark("unreached", tcp_mm=self.tcp_in_handle().tolist())
+                    break                               # nothing to close on
                 self.squeeze()
-                self.io.wait(HELD_S)
-                if not self.holding():
+                if not self.grasped():
                     self.faults.add("closed empty")
                     self.mark("empty_grasp", tcp_mm=self.tcp_in_handle().tolist())
                     continue
@@ -105,7 +107,7 @@ class Correcting:
         self.mark("hold", arm=self.io.move_arm([now[j] for j in self.s.case["arm_joints"]], SETTLE_S))
         self.mark("open_hand", code=self.io.move_hand(self.s.case["hand_open"], 0.5))
 
-    def reach_again(self) -> None:
+    def reach_again(self) -> bool:
         """The demos' reach for the handle where it is now, from the base and arm posture the robot has; with no plan from here
         (also from the demos' arm posture), as at the start: fold, drive to the stand-off, reach."""
         ajar = R.is_ajar(self.observe())
@@ -114,20 +116,43 @@ class Correcting:
         self.T_b = self.io.base()[0]
         now = self.io.joints()
         for seed in ([now[j] for j in self.s.case["arm_joints"]], type(self).SEED):
+            self.clear_bar()
             self.SEED, self.route = seed, "from_here"
             self.reach()
             if self.reached:
                 break
         else:
+            self.clear_bar()
             self.route, self.drove = "fold_drive", True
             self.fold_arm()
             self.drive()
             self.reach()
         self.mark("route", route=self.route, ajar=ajar, ok=self.reached)
-
-    def approach(self, *args, **kw) -> bool:
-        self.reached = super().approach(*args, **kw)
         return self.reached
+
+    def clear_bar(self) -> None:
+        """Never plan or fold from the bar: a try that stopped there backs off again first."""
+        if self.observe().tcp_to_handle < R.GRASPED_M:
+            self.release()
+            self.back.run(self.mark)
+
+    def approach(self, T_b, T_grasp, *args, **kw) -> bool:
+        """The demos' approach; it reached when the hand is on the bar, also if a centring move after that failed (the demos
+        squeeze all the same: whether the hand holds is checked then)."""
+        ok = super().approach(T_b, T_grasp, *args, **kw)
+        off = float(np.linalg.norm(self.tcp_world(self.io.base()[0])[:3] - T_grasp[:3, 3]))
+        self.reached = ok or off <= AT_BAR_M
+        return self.reached
+
+    def grasped(self) -> bool:
+        """After the squeeze: both fingers on the handle, at any poll within LOST_S (one contact dropout is no empty grasp)."""
+        self.io.wait(HELD_S)
+        missing = Held(LOST_S)
+        while not self.holding():
+            if missing.update(self.io.client.now(), True):
+                return False
+            self.io.wait(0.02)
+        return True
 
     def holding(self) -> bool:
         return self.fingers <= self.touches.on_target()

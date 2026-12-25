@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 from revolve_common import specs
 
-from datagen.plugins.moveit import correct
+from datagen.plugins.moveit import backoff as B, correct
 from datagen.plugins.moveit.limits import Limits
 from datagen.plugins.moveit.robot_io import Stopped
 
@@ -68,7 +68,16 @@ class Task:
 
     def reach(self):
         self.io.log.append("reach")
-        self.reached = self.plans or ("drive" in self.io.log and getattr(self.io, "plan_after_drive", False))
+        self.approach(None, np.eye(4))
+
+    def approach(self, T_b, T_grasp, *args):
+        """-> whether the last of its plans (the centring) went through; the TCP ends `off` m from the grasp."""
+        ok = self.plans or ("drive" in self.io.log and getattr(self.io, "plan_after_drive", False))
+        self.stands = 0.0 if ok else self.off
+        return ok
+
+    def tcp_world(self, T_b):
+        return np.array([0.0, 0.0, self.stands, 1.0])
 
     def fold_arm(self):
         self.io.log.append("fold")
@@ -94,10 +103,13 @@ class Task:
 
 class Expert(correct.Correcting, Task):
     def holding(self):
+        if self.dropouts:
+            self.dropouts -= 1
+            return False
         return self.held
 
 
-def takeover(grips=(), slips=(), plans=True, from_bar=0.5, drift=0.0, flicker=False, depth=0.0, **params):
+def takeover(grips=(), slips=(), plans=True, from_bar=0.5, off=0.1, dropouts=0, drift=0.0, flicker=False, depth=0.0, **params):
     io = IO()
     s = SimpleNamespace(io=io, planner=SimpleNamespace(planning_s=0.0, limit_s=math.inf), case={"arm_joints": ["a"], "hand_open": 0.04},
                         robot=SimpleNamespace(frames={}, groups={"fingers": ["left", "right"]}))
@@ -106,6 +118,7 @@ def takeover(grips=(), slips=(), plans=True, from_bar=0.5, drift=0.0, flicker=Fa
     expert = Expert(s, touches, Limits.of(TASK), **params)
     expert.grips, expert.slips, expert.plans, expert.from_bar, expert.held = list(grips), list(slips), plans, from_bar, False
     expert.drift, expert.flicker, expert.drifted, expert.one_finger = drift, flicker, 0.0, False
+    expert.off, expert.dropouts = off, dropouts
     expert.back = SimpleNamespace(run=lambda mark=None: io.log.append("back_off") or 0.06)
     return expert, io
 
@@ -151,3 +164,46 @@ def test_the_correction_is_held_to_the_tasks_own_limits():
     assert takeover(drift=15.0)[0].correct()[1] == "over the task's limits: slip 0.015 (le 0.013)"
     notes, dropped = takeover(flicker=True)[0].correct()                                   # too short to halt the pull
     assert dropped == "over the task's limits: contacts 1 (eq 2)" and not marks(notes, "lost_grip")
+
+
+def test_a_failed_centring_with_the_hand_on_the_bar_is_a_reach():
+    expert, io = takeover(plans=False, off=0.004)                     # the last LIN failed, the hand is on the bar
+    notes, dropped = expert.correct()
+    assert dropped is None and io.log.count("reach") == 1 and "fold" not in io.log and marks(notes, "kept")[0]["route"] == "from_here"
+
+
+def test_nothing_is_planned_or_folded_from_the_bar_without_backing_off_again():
+    expert, io = takeover(plans=False, off=0.05, from_bar=0.02)        # each try stops short of the grasp, still at the bar
+    expert.correct()
+    for i, step in enumerate(io.log):
+        if step in ("reach", "fold"):
+            assert io.log[i - 1] in ("back_off", "drive"), io.log[:i + 1]
+    assert "fold" in io.log
+
+
+def test_with_nothing_reached_even_after_folding_it_stops_there():
+    expert, io = takeover(plans=False)
+    notes, dropped = expert.correct()
+    assert dropped == "no regrasp" and io.log.count("fold") == 1 and "squeeze" not in io.log and marks(notes, "unreached")
+
+
+def test_one_contact_dropout_after_the_squeeze_does_not_reopen_a_good_grasp():
+    expert, io = takeover(dropouts=1)
+    notes, dropped = expert.correct()
+    assert dropped is None and io.log.count("squeeze") == 1 and not marks(notes, "empty_grasp")
+
+
+def test_the_back_off_is_measured_along_the_retreat():
+    """A hand that could only go sideways (away from what it touched) has not backed off."""
+    at, moves = np.zeros(4) + [0, 0, 0, 1.0], []
+
+    def play(channel, path):
+        at[:3] += moves.pop()
+    io = SimpleNamespace(joints=lambda: {"a": 0.0}, base=lambda: (np.eye(4), None), current=lambda c: np.zeros(1), play=play,
+                         wait=lambda s: None, point=lambda frame, base: at if frame == "tcp" else at - [0.05, 0, 0, 0])
+    planner = SimpleNamespace(tcp_pose=lambda q: np.eye(4),             # the approach is +z, the retreat -z
+                              joints_at=lambda seed, T: None if T[2, 3] < 0 else seed + 0.001)
+    touches = SimpleNamespace(current=lambda: [("link", "wall", np.zeros(3))] if moves else [])
+    moves[:] = [np.array([-0.06, 0.0, 0.0])]                            # the second move's (the first has no IK)
+    back = B.BackOff(io, planner, touches, {"arm_joints": ["a"]}, {"tcp": "tcp", "base": "base"}, 0.06)
+    assert back.run() == 0.0 and at[0] == -0.06

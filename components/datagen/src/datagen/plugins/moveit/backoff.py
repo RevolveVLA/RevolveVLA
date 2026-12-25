@@ -108,12 +108,15 @@ class BackOff:
         return total / norm if norm > 1e-6 else default
 
     def run(self, mark=lambda what, **kw: None) -> float:
-        """-> how far the TCP got from where it was [m]."""
-        start = self.tcp()
+        """-> how far the TCP got back from where it was, along the retreat (the approach axis it had) [m]."""
+        start, retreat = self.tcp(), None
+        moved = lambda: float((self.tcp() - start) @ retreat)
         for attempt in range(TRIES):
             joints = self.io.joints()
             q = [joints[j] for j in self.case["arm_joints"]]
             T = self.planner.tcp_pose(q)
+            if retreat is None:
+                retreat = -self.io.base()[0][:3, :3] @ T[:3, 2]
             touching = self.touches.current()
             if attempt and not touching:
                 break
@@ -123,8 +126,8 @@ class BackOff:
                 self.io.play("arm", path(qs).starting_from(self.io.current("arm")))
             self.io.wait(0.3)
             mark("back_off", touching=sorted({c[1] for c in touching}), points=len(qs) - 1,
-                 moved_m=round(float(np.linalg.norm(self.tcp() - start)), 4),
+                 moved_m=round(moved(), 4),
                  still_touching=sorted({c[1] for c in self.touches.current()}))
             if not self.touches.current():
                 break
-        return float(np.linalg.norm(self.tcp() - start))
+        return moved()

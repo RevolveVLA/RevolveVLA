@@ -1,5 +1,6 @@
 """What the hand is doing, read from the MEASURED finger joint (never the command): open, holding (both fingers on the target,
-or stopped short of empty), closed on nothing, or still moving. The grip triggers (near_miss, retry_loop, lost_grip) share it."""
+or stopped short of empty), closed on nothing, or still moving. A finger that stopped short of empty holds until it opens or goes
+empty (on an object it jitters). The grip triggers (near_miss, retry_loop, lost_grip) share it."""
 from __future__ import annotations
 
 from ..specs import SpecError
@@ -26,7 +27,7 @@ class Grip:
 
     def reset(self) -> None:
         self.still.reset()
-        self.at = None
+        self.at, self.gripping = None, False
 
     def state(self, tick: Tick) -> str | None:
         """None: this tick does not carry the finger joint."""
@@ -37,10 +38,12 @@ class Grip:
         if moved:
             self.at = opening
         stopped = self.still.update(tick.t, not moved)
+        short_of_empty = self.p.empty < opening < self.p.closed
+        self.gripping = short_of_empty and (self.gripping or stopped)
         if self.p.contacts and (tick.values.get(self.p.contacts) or 0) >= 2:
             return HOLDING
         if opening >= self.p.closed:
             return OPEN
         if opening <= self.p.empty:
             return EMPTY
-        return HOLDING if stopped else MOVING
+        return HOLDING if self.gripping else MOVING

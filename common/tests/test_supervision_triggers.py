@@ -240,3 +240,11 @@ def test_lost_grip_fires_when_a_held_target_stays_lost_with_the_phase_not_done(t
 def test_the_grip_triggers_name_an_unknown_value_key(task, spec, path):
     with pytest.raises(specs.SpecError, match=rf"triggers\[0\].{path}"):
         build([spec], task)
+
+
+def test_a_finger_that_jitters_on_an_object_it_stopped_on_has_not_lost_it(task):
+    jitter = [Tick(1.0 + i * 0.1, "open", {"grasp.done[0]": 1, "open.done[0]": 0.0}, {"panda_finger_joint1": 0.009 + 0.0012 * (i % 2)})
+              for i in range(20)]
+    assert run(task, LOST, [*hand((1.0, 0.009, 1), phase="open"), *jitter]) is None
+    gone = [Tick(3.0 + i * 0.1, "open", {"grasp.done[0]": 0, "open.done[0]": 0.0}, {"panda_finger_joint1": 0.04}) for i in range(10)]
+    assert run(task, LOST, [*hand((1.0, 0.009, 1), phase="open"), *jitter, *gone]).trigger == "lost_grip"

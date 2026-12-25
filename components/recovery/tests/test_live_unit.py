@@ -318,3 +318,24 @@ def test_the_correcting_expert_checks_its_params_and_its_task():
             REGISTRY.create("expert", "moveit_correct", spec, params)
     with pytest.raises(SpecError, match="has an expert for"):
         REGISTRY.create("expert", "moveit_correct", dataclasses.replace(spec, task="stack_cups"), {})
+
+
+def test_a_dropped_clip_does_not_use_up_the_quota(tmp_path):
+    (tmp_path / "episode_0.interventions.json").write_text(json.dumps({"phase": "approach", "dropped": "no regrasp"}))
+    (tmp_path / "episode_1.interventions.json").write_text(json.dumps({"phase": "approach", "dropped": None}))
+    assert flags.tally(tmp_path) == {"approach": 1}
+
+
+def test_passes_under_relaxed_rules_are_counted_apart_and_the_coupled_report_says_so(tmp_path):
+    from recovery.core.coupling import Coupled
+    rollouts = {}
+    for seed, side in ((1, {"relaxed": True}), (2, {}), (3, {"relaxed": True})):
+        result = tmp_path / f"{seed}_sim" / "episode_0.json"
+        result.parent.mkdir()
+        flags.write(result.parent, 0, {"takeover_t": None, "segments": [], **side})
+        rollouts[f"{seed}_r0"] = {"tries": [{"record": {"result_file": str(result), "passed": seed != 3}}]}
+    (tmp_path / "results.json").write_text(json.dumps({"sets": {"train": {"rollouts": rollouts}}}))
+    assert live.summary(tmp_path)["relaxed"] == {"episodes": 2, "policy_only_success": 1}
+    spec = SimpleNamespace(live=SimpleNamespace(plugin="dagger"), phases=None)
+    report = Coupled(SimpleNamespace(spec=spec), tmp_path).report()
+    assert "2 of them ran under the recorder's relaxed rules (1 of the policy's passes): not strict passes" in report

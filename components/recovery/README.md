@@ -35,7 +35,8 @@ Same shape as datagen and evaluation: `core/` + `plugins/`, one yaml, its own en
   Params: `triggers` (required), `expert`, `record: full | interventions`, `quota {phase: takeovers}` (a full phase gets no more
   takeovers: the evaluator's verdict stands; checked when an episode starts, so parallel workers can overshoot by a few),
   `rules` (what the evaluator allows the supervised episodes only, `revolve_common.episode_rules`: `budget_s`, phase `timeout_s`,
-  `for_s` of `while` / sanity checks). Policies that
+  `for_s` of `while` / sanity checks; such episodes are counted apart, `relaxed`, and the recipe's `rollouts` source skips them).
+  `moveit_correct` takes no `handback`. Policies that
   can be halted stream actions (`oracle`, `frozen`, `noisy_expert`, a served policy); `expert` cannot. A spec has `phases`, `live` or both
   (standalone, phase-wise recovery needs `from.eval` = a finished run dir, a live run an evaluation spec: two specs then; coupled to an
   evaluation, one spec can have both: see below).

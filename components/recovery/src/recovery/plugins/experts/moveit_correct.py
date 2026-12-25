@@ -23,6 +23,7 @@ PARAMS = (*NUMBERS, *FLAGS, "repo")
 @REGISTRY.register("expert", "moveit_correct")
 class MoveItCorrect:
     judges_clips = True             # `takeover` says `dropped`; one that raises is dropped too (plugins/live/dagger.py)
+    hands_back = False              # it takes the task to its end: no `live.handback`
 
     def __init__(self, spec, params: Mapping[str, Any]):
         from datagen.plugins.moveit.correct import CORRECTORS

@@ -101,6 +101,8 @@ class DAgger:
                 episode_rules.parse(self.rules, "live.rules")
             except specs.SpecError as e:
                 raise SpecError(str(e)) from None
+        budget = (self.rules or {}).get("budget_s")
+        self.stretch = max(1.0, budget / load_task(spec).task.budget_s) if budget else 1.0     # of the client's wall limits
         self.taken: Takeover | None = None          # the first intervention of the episode
         self.takes: list[Takeover] = []
         self.pending: Takeover | None = None        # the one whose expert drives (or is about to)
@@ -138,7 +140,8 @@ class DAgger:
             except specs.SpecError as e:
                 raise SpecError(str(e)) from None
         self.make_supervisor()
-        self.make_expert()
+        if not getattr(self.make_expert(), "hands_back", True) and self.handback:
+            raise SpecError(f"live.handback: expert {self.expert_ref[0]} takes over for good (use `handback: none`)")
 
     def closed(self, taken: Mapping[str, int]) -> frozenset[str]:
         if self.quota is None:
@@ -171,8 +174,9 @@ class DAgger:
     def finish(self, episode: Mapping[str, Any]) -> Mapping[str, Any]:
         result = episode["result"]
         end = float(result["duration_s"])
+        relaxed = {"relaxed": True} if result.get("rules") else {}
         if not self.takes:
-            return {"takeover_t": None, "takeover_sim_t": None, "trigger": None, "reason": None, "phase": None,
+            return {**relaxed, "takeover_t": None, "takeover_sim_t": None, "trigger": None, "reason": None, "phase": None,
                     "max_delta_action": None, "expert": None, "expert_failure": False, "segments": [[0.0, end, "policy"]],
                     "segment": None}
         start = result.get("sim_time_start")
@@ -190,7 +194,7 @@ class DAgger:
             segments.append([cursor, end, "policy"])
         failed = [bool(tk.error) or (tk.end_sim_t is None and not result["passed"]) for tk in self.takes]
         first = self.takes[0]
-        flags = {"takeover_t": round(at(first.t, first.sim_t), 3), "takeover_sim_t": round(first.sim_t, 3), "trigger": first.trigger,
+        flags = {**relaxed, "takeover_t": round(at(first.t, first.sim_t), 3), "takeover_sim_t": round(first.sim_t, 3), "trigger": first.trigger,
                  "reason": first.reason, "phase": first.phase, "max_delta_action": first.delta_in, "expert": self.notes.get("expert"),
                  "expert_failure": any(failed), "segments": segments,
                  "segment": spans[0] if self.record == "interventions" and len(spans) == 1 else None}

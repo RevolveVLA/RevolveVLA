@@ -10,6 +10,7 @@ With a hand-back (`live.handback`) the first intervention's data stays at the to
                    max_delta_action: {takeover, handback}, expert_failure}, ...]
 `segments` alternates policy / expert over the whole episode (several expert spans).
 
+An episode that ran under the recorder's `rules` adds `relaxed: true`: its verdict is not one of the task's own rules.
 An expert that judges its own clip adds `dropped`: why it is not to be kept (the task failed, no back-off, ...), else null.
 
 An expert's span (`segment`, `segments`) starts once its first command is in force, a few ms after `takeover_t`.
@@ -48,12 +49,15 @@ def read(result: str | Path) -> dict | None:
 
 
 def tally(root: Path) -> Counter:
-    """Takeovers per phase over every sidecar under `root` (each intervention of an episode counts)."""
+    """Takeovers per phase over every sidecar under `root` (each intervention of an episode counts; a dropped clip's none: the
+    quota is of clips kept)."""
     taken: Counter = Counter()
     for path in Path(root).rglob("episode_*" + SUFFIX):
         try:
             f = json.loads(path.read_text())
         except (OSError, ValueError):
+            continue
+        if f.get("dropped"):
             continue
         for phase in (i.get("phase") for i in f.get("interventions") or [f]):
             if phase:

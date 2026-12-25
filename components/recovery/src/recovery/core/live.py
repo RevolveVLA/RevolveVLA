@@ -153,6 +153,13 @@ def dropped(run: Path) -> dict[str, str]:
     return {f"{name}/{key}": f["dropped"] for name, key, _, _, f in tries(run) if f.get("dropped")}
 
 
+def relaxed(run: Path) -> dict:
+    """The episodes of the run that ran under the recorder's rules: {episodes, policy_only_success} of them (their verdicts are
+    not the task's own rules')."""
+    under = [(rec, f) for *_, rec, f in tries(run) if f.get("relaxed")]
+    return {"episodes": len(under), "policy_only_success": sum(f["takeover_t"] is None and bool(rec["passed"]) for rec, f in under)}
+
+
 def summary(run: Path) -> dict:
     """The one-line health check of a live run (`run`: its dir)."""
     n = taken = recovered = ok = interventions = handbacks = after = 0
@@ -172,8 +179,8 @@ def summary(run: Path) -> dict:
         back = sum(i["handback_t"] is not None for i in f.get("interventions", ()))
         handbacks += back
         after += bool(back and rec["passed"] and f["segments"][-1][2] == "policy")      # the policy finished it
-    lost = dropped(run)
-    return {**({"dropped": lost} if lost else {}), "policy_only_success": ok, "takeovers": taken, "reasons": dict(reasons), "recovered": recovered,
+    lost, under = dropped(run), relaxed(run)
+    return {**({"dropped": lost} if lost else {}), **({"relaxed": under} if under["episodes"] else {}), "policy_only_success": ok, "takeovers": taken, "reasons": dict(reasons), "recovered": recovered,
             "expert_frames_s": round(expert_s, 2), "episodes": n, "interventions": interventions, "handbacks": handbacks,
             "policy_success_after_handback": after}
 

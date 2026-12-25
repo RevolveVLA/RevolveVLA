@@ -81,6 +81,8 @@ class LiveRecorder(Protocol):
         `policy_drive` again afterwards, so a policy's drive must be re-enterable: each call starts from the current observation
         (a fresh chunk, no stale queue). It sets `ctx.stop.check` to tell the expert when to hand back."""
 
+    # optional: `stretch: float`, how many times the usual wall-clock limits its episodes may take (e.g. relaxed time-outs)
+
     def finish(self, episode: Mapping[str, Any]) -> Mapping[str, Any]:
         """The flags of the finished episode (`episode`: its episode.json), JSON-able: they go into the sidecar file."""
 

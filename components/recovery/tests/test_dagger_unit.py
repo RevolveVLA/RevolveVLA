@@ -10,6 +10,7 @@ import numpy as np
 from recovery.core.interfaces import Gate, LiveContext
 from recovery.core.registry import REGISTRY
 from recovery.core.spec import parse
+from recovery.plugins.experts import moveit_correct  # noqa: F401  (registers it)
 from recovery.plugins.live import dagger
 from revolve_common.sim_fake import FakeSession
 
@@ -240,3 +241,23 @@ def test_the_experts_span_starts_once_its_first_command_is_in_force(tmp_path):
     assert flags["takeover_t"] < commanded < flags["segment"][0] <= flags["takeover_t"] + 1 / 30 + 0.02
     assert flags["segment"][0] - commanded == pytest.approx(dagger.IN_FORCE_S, abs=1e-3)
     assert flags["segments"] == [[0.0, flags["segment"][0], "policy"], [*flags["segment"], "expert"]]
+
+
+def test_rules_with_a_longer_budget_stretch_the_clients_limits_and_the_sidecar_says_the_episode_was_relaxed(tmp_path, monkeypatch):
+    monkeypatch.setattr(dagger.DAgger, "send_rules", lambda self, ctx: None)
+    for rules, stretch in ((None, 1.0), ({"budget_s": 90}, 2.0), ({"budget_s": 20}, 1.0), ({"sanity": {}}, 1.0)):
+        spec = spec_of(triggers=[PHASE_TIME], **({"rules": rules} if rules else {}))
+        assert REGISTRY.create("live", "dagger", spec, spec.live.params).stretch == stretch, rules
+    client, recorder, ctx, drive, _ = episode(tmp_path)
+    run(client, drive)
+    result = client.wait_files(0)
+    assert "relaxed" not in recorder.finish({"episode": 0, "result": result})
+    assert recorder.finish({"episode": 0, "result": {**result, "rules": RULES}})["relaxed"] is True
+
+
+def test_a_handback_is_refused_for_an_expert_that_takes_over_for_good():
+    spec = spec_of(triggers=[PHASE_TIME], handback={"when": "phase_done"}, expert={"plugin": "moveit_correct"})
+    with pytest.raises(SpecError, match="live.handback: expert moveit_correct takes over for good"):
+        REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+    spec = spec_of(triggers=[PHASE_TIME], handback={"when": "phase_done"})
+    REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)

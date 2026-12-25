@@ -202,6 +202,18 @@ def test_fumble_replays_until_at_s_then_slows_to_a_stop_and_closes_the_hand():
         EVAL.create("policy", "fumble", None, {})
 
 
+def test_loose_grip_replays_with_the_hand_never_closed_past_squeeze_m():
+    from recovery.plugins.policies import loose_grip
+    src = ActionSeries({"arm": ["j1", "j2"], "hand": ["finger_joint1"]},
+                       {"arm": series().positions["arm"], "hand": np.linspace(0.04, -0.04, 90)[:, None]}, series().base)
+    s = loose_grip.perturb(src, {"squeeze_m": 0.003})
+    assert (s.positions["arm"] == src.positions["arm"]).all() and (s.base == src.base).all()
+    assert (s.positions["hand"] == np.maximum(src.positions["hand"], 0.003)).all() and s.positions["hand"].min() == 0.003
+    assert EVAL.create("policy", "loose_grip", None, {"squeeze_m": 0.003}).perturbation(item()) == {"name": "loose_grip", "squeeze_m": 0.003}
+    with pytest.raises(Exception, match="squeeze_m is required"):
+        EVAL.create("policy", "loose_grip", None, {})
+
+
 # ------------------------------------------------------------------ the client's side
 def test_the_live_the_client_gets_is_the_recorders_driver_gate_flags_and_the_policys_alteration(tmp_path, monkeypatch):
     sim = tmp_path / "sim"

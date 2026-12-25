@@ -191,7 +191,8 @@ def test_a_takeover_holds_opens_backs_off_and_regrasps_from_where_the_robot_is()
 def test_without_a_plan_from_here_it_folds_and_drives_and_says_so():
     S, f, e = takeover(no_ik_here=True)
     notes, dropped = e.correct()
-    assert dropped is None and [c for c in f.calls if c[0] == "drive_to"] and marks(notes, "kept")[0]["route"] == "fold_drive"
+    assert dropped == "folded and drove to reach the handle" and [c for c in f.calls if c[0] == "drive_to"]
+    assert marks(notes, "kept")[0]["route"] == "fold_drive"
 
 
 @needs_assets
@@ -206,7 +207,7 @@ def test_an_empty_grasp_is_never_pulled():
 def test_a_grip_lost_in_the_pull_halts_it_and_is_regrasped():
     S, f, e = takeover(slips=[True])
     notes, dropped = e.correct()
-    assert dropped is None and len(marks(notes, "lost_grip")) == 1 and pulls(f) == 2
+    assert dropped.startswith("the expert lost the handle") and len(marks(notes, "lost_grip")) == 1 and pulls(f) == 2
     assert [c for c in f.calls if c[0] == "segment"] == [f.calls[-2]]                          # one orbit, with the bar held
     assert len(marks(notes, "open_hand")) == 2
 

@@ -313,7 +313,7 @@ def test_the_correcting_expert_checks_its_params_and_its_task():
     spec = parse(RAW)
     REGISTRY.create("expert", "moveit_correct", spec, {"backoff_m": 0.08, "planning_s": 10})
     for params, match in [({"back": 1}, "live.expert.back: unknown key"), ({"backoff_m": 0}, "live.expert.backoff_m"),
-                          ({"planning_s": "1"}, "live.expert.planning_s")]:
+                          ({"planning_s": "1"}, "live.expert.planning_s"), ({"keep_fold_drive": 1}, "live.expert.keep_fold_drive")]:
         with pytest.raises(SpecError, match=match):
             REGISTRY.create("expert", "moveit_correct", spec, params)
     with pytest.raises(SpecError, match="has an expert for"):

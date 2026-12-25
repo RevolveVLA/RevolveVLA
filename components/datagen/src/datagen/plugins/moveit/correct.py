@@ -27,9 +27,10 @@ HELD_S, LOST_S = 0.3, 0.3   # both fingers on the handle / not, this long [sim s
 class Correcting:
     """Mixin over a task Expert."""
 
-    def __init__(self, s: Setup, touches: Touches, backoff_m: float = BACKOFF_M, planning_s: float = PLANNING_S):
+    def __init__(self, s: Setup, touches: Touches, backoff_m: float = BACKOFF_M, planning_s: float = PLANNING_S,
+                 keep_fold_drive: bool = False):
         super().__init__(s)
-        self.closed, self.touches, self.planning_limit = s, touches, planning_s
+        self.closed, self.touches, self.planning_limit, self.keep_fold_drive = s, touches, planning_s, keep_fold_drive
         self.back = BackOff(self.io, self.planner, touches, s.case, s.robot.frames, backoff_m)
         self.fingers = set(s.robot.groups["fingers"])
 
@@ -40,7 +41,7 @@ class Correcting:
         self.io.stop = outer
         self.log, self.t0 = [], self.io.client.now()
         self.T_cur, self.T_b, self.skip_link, self.s = self.T_h, None, None, self.closed
-        self.moved, self.regrasped, self.route = 0.0, False, None
+        self.moved, self.regrasped, self.route, self.drove, self.faults = 0.0, False, None, False, set()
         self.planner.planning_s, self.planner.limit_s = 0.0, self.planning_limit
         self.touches.seen = None
         self.io.record_arm(1.0)
@@ -57,12 +58,14 @@ class Correcting:
                 self.squeeze()
                 self.io.wait(HELD_S)
                 if not self.holding():
+                    self.faults.add("closed empty")
                     self.mark("empty_grasp", tcp_mm=self.tcp_in_handle().tolist())
                     continue
                 self.regrasped = True
                 if self.pull(outer):
                     break
                 self.regrasped = False
+                self.faults.add("lost the handle")
         except EpisodeOver:
             self.mark("episode_over")
         except Stopped:
@@ -83,6 +86,10 @@ class Correcting:
             return f"backed off {self.moved:.3f} m < {MIN_BACKOFF_M} m"
         if not self.regrasped:
             return "no regrasp"
+        if self.faults:                             # a clip that teaches its own mistake
+            return f"the expert {' and '.join(sorted(self.faults))}"
+        if self.drove and not self.keep_fold_drive:              # in any of the tries
+            return "folded and drove to reach the handle"
         if self.touches.seen:
             return f"touched {', '.join(sorted(self.touches.seen))} after the back-off"
         return None
@@ -107,7 +114,7 @@ class Correcting:
             if self.reached:
                 break
         else:
-            self.route = "fold_drive"
+            self.route, self.drove = "fold_drive", True
             self.fold_arm()
             self.drive()
             self.reach()

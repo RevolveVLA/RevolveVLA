@@ -63,7 +63,7 @@ class Task:
 
     def reach(self):
         self.io.log.append("reach")
-        self.reached = self.plans
+        self.reached = self.plans or ("drive" in self.io.log and getattr(self.io, "plan_after_drive", False))
 
     def fold_arm(self):
         self.io.log.append("fold")
@@ -88,11 +88,11 @@ class Expert(correct.Correcting, Task):
         return self.held
 
 
-def takeover(grips=(), slips=(), plans=True, from_bar=0.5):
+def takeover(grips=(), slips=(), plans=True, from_bar=0.5, **params):
     io = IO()
     s = SimpleNamespace(io=io, planner=SimpleNamespace(planning_s=0.0, limit_s=math.inf), case={"arm_joints": ["a"], "hand_open": 0.04},
                         robot=SimpleNamespace(frames={}, groups={"fingers": ["left", "right"]}))
-    expert = Expert(s, SimpleNamespace(seen=None, watch=lambda: None))
+    expert = Expert(s, SimpleNamespace(seen=None, watch=lambda: None), **params)
     expert.grips, expert.slips, expert.plans, expert.from_bar, expert.held = list(grips), list(slips), plans, from_bar, False
     expert.back = SimpleNamespace(run=lambda mark=None: io.log.append("back_off") or 0.06)
     return expert, io
@@ -112,3 +112,20 @@ def test_a_grasp_lost_in_the_pull_is_no_regrasp_when_none_follows():
     expert, io = takeover(grips=[True, False, False], slips=[True])
     notes, dropped = expert.correct()
     assert dropped == "no regrasp" and marks(notes, "kept")[0]["regrasped"] is False
+
+
+def test_only_a_clean_correction_is_kept():
+    expert, _ = takeover(grips=[False, True])
+    assert expert.correct()[1] == "the expert closed empty"
+    expert, io = takeover(grips=[True, True], slips=[True])
+    assert expert.correct()[1] == "the expert lost the handle" and io.log.count("pull") == 2
+
+
+def test_a_clip_that_folded_and_drove_is_dropped_unless_the_expert_is_told_to_keep_it():
+    expert, io = takeover(plans=False)
+    io.plan_after_drive = True
+    notes, dropped = expert.correct()
+    assert dropped == "folded and drove to reach the handle" and marks(notes, "kept")[0]["route"] == "fold_drive"
+    expert, io = takeover(plans=False, keep_fold_drive=True)
+    io.plan_after_drive = True
+    assert expert.correct()[1] is None

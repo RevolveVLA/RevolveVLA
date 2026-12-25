@@ -807,8 +807,10 @@ def check_experiment(exp, repo):
     for n, src in (raw["recipe"].get("sources") or {}).items():
         if src.get("plugin") == "recovery" and not made.get(src.get("kind")):
             errs.append(f"recipe: source {n!r} needs `kind: phase` or `dagger`, with the matching `recovery:` spec")
-        if src.get("segment", "full") != "full":
-            errs.append(f"recipe: source {n!r}: segment {src['segment']!r}, but the dataset converts whole episodes (`segment: full`)")
+        cut = src.get("plugin") == "recovery" and src.get("kind") == "dagger"      # only the expert's spans of a DAgger episode are cut
+        if src.get("segment", "full") not in (("full", "interventions") if cut else ("full",)):
+            errs.append(f"recipe: source {n!r}: segment {src['segment']!r}, but only a `kind: dagger` recovery source is cut "
+                        f"(`interventions`); else `segment: full`")
         if src.get("passed", True) is not True:
             errs.append(f"recipe: source {n!r}: passed {src['passed']!r}, but the dataset converts passed episodes only (`passed: true`)")
     return errs

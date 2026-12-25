@@ -187,6 +187,21 @@ def test_frozen_holds_the_first_action_and_noisy_expert_is_seeded_noise_on_every
     assert (a.positions["arm"] - series().positions["arm"]).std() == pytest.approx(0.1, rel=0.2) and a.base.shape == (90, 3)
 
 
+def test_fumble_replays_until_at_s_then_slows_to_a_stop_and_closes_the_hand():
+    from recovery.plugins.policies import fumble
+    src = ActionSeries({"arm": ["j1", "j2"], "hand": ["finger_joint1"]},
+                       {"arm": series().positions["arm"], "hand": np.full((90, 1), 0.04)}, series().base)
+    src.positions["hand"][80:] = -0.04
+    s = fumble.perturb(src, {"at_s": 1.0})
+    arm, hand = s.positions["arm"][:, 0], s.positions["hand"][:, 0]
+    assert (arm[:31] == np.arange(31)).all() and (np.diff(arm[30:46]) > 0).all() and (np.diff(arm[30:46], 2) < 0).all()   # decelerates
+    assert (arm[45:] == 37.5).all() and (s.base[:31] == 0.3).all() and not s.base[45:].any() and s.ticks == 90         # half the distance
+    assert hand[:46] == pytest.approx(0.04) and (np.diff(hand[45:61]) < 0).all() and hand[60:] == pytest.approx(-0.04)
+    assert EVAL.create("policy", "fumble", None, {"at_s": 9}).perturbation(item()) == {"name": "fumble", "at_s": 9.0}
+    with pytest.raises(Exception, match="at_s must be > 0"):
+        EVAL.create("policy", "fumble", None, {})
+
+
 # ------------------------------------------------------------------ the client's side
 def test_the_live_the_client_gets_is_the_recorders_driver_gate_flags_and_the_policys_alteration(tmp_path, monkeypatch):
     sim = tmp_path / "sim"

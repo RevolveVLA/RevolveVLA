@@ -1,20 +1,32 @@
-# DAgger on the SmolVLA checkpoint: its rollouts (specs/eval/fridge_smolvla_dagger.yaml) are supervised; the first trigger hands control to
-# the expert (MoveIt, from the measured joints), which hands it back at the end of the phase it took over in, up to 3 times per episode.
-# Only the expert's spans are recorded. `./revolve evaluate specs/eval/fridge_smolvla_dagger.yaml` (coupled) or
+# DAgger on the SmolVLA checkpoint: its rollouts (specs/eval/fridge_smolvla_dagger.yaml) are supervised; at the first mistake the
+# correcting expert takes over for good (MoveIt: open the hand, back off, regrasp from where the robot is, finish). The supervised
+# episodes run under `rules`, so that the mistake can be corrected before the evaluator ends them. Only the expert's span is kept, and
+# only of an episode that passed, backed off, regrasped and touched nothing but the handle afterwards.
+# `./revolve evaluate specs/eval/fridge_smolvla_dagger.yaml` (coupled) or
 # `./revolve recover specs/recovery/fridge_smolvla_dagger.yaml live [--dry-run]` (the policy's rollouts are run here).
 task: open_fridge_door
 robot: mobile_panda
 from: {eval: specs/eval/fridge_smolvla_dagger.yaml}
 live:
   plugin: dagger
-  triggers:                                    # the first to fire hands over to the expert
-    - {plugin: phase_time, fraction: 0.1}      # later takeovers leave the expert too little of the phase's time (0.2, 0.5 and 0.7 did not)
-    - {plugin: stall, window_s: 2, min_motion: 0.01}
-    - {plugin: condition, phase: open, value: "open.while[1]", op: gt, threshold: 0.01, for_s: 0.2}     # the grasp slips
-  expert: {plugin: moveit_takeover}
-  record: interventions                        # the expert's spans only
-  handback: {when: phase_done}
-  max_interventions: 3
+  triggers:                                    # the first to fire hands over to the expert: mistakes, not a stall or a timer
+    - {plugin: near_miss, finger: panda_finger_joint1, distance: "approach.done[0]", contacts: "grasp.done[0]"}
+    - {plugin: retry_loop, finger: panda_finger_joint1, contacts: "grasp.done[0]"}
+    - {plugin: lost_grip, finger: panda_finger_joint1, contacts: "grasp.done[0]"}
+    - {plugin: condition, value: sanity.robot_contacts, op: gt, threshold: 0, for_s: 0.2}
+    - {plugin: condition, value: sanity.penetration, op: gt, threshold: 0.01, for_s: 0.2}
+  rules:                                       # revolve_common.episode_rules: how long, not what
+    budget_s: 90
+    phases:
+      approach: {timeout_s: 60}
+      grasp: {timeout_s: 40}
+      open: {timeout_s: 60, while: {for_s: 45}}      # the slip is against the policy's grasp until the pull is over
+    sanity:
+      robot_contacts: {for_s: 10}
+      penetration: {for_s: 10}
+  expert: {plugin: moveit_correct}
+  record: interventions                        # the expert's span only
+  handback: none
   quota: {approach: 10, grasp: 10, open: 10}   # takeovers per phase
 keep: successes
 seed: 0

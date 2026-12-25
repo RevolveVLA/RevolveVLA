@@ -90,7 +90,7 @@ class Robot(FakeRobot):
         self.client = Clock()
         self.sensors, self.grips, self.slips, self.goals = Sensors(), [], [], []
         self.no_ik_here, self.stuck, self.planning_s, self.limit_s, self.last_error = False, False, 0.0, math.inf, None
-        self.start_pose = self.pose
+        self.start_pose, self.commanded_t = self.pose, 1.0
 
     def end_episode(self): self.calls.append(("end",))
     def current(self, channel): return np.array([self.joints()[j] for j in self.case["arm_joints"]])

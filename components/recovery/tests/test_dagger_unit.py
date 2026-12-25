@@ -228,3 +228,15 @@ def test_a_grip_trigger_on_a_joint_the_robots_hand_does_not_have_is_refused_at_v
         REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
     spec = spec_of(triggers=[{**grip, "finger": "panda_finger_joint1"}])
     REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+
+
+def test_the_experts_span_starts_once_its_first_command_is_in_force(tmp_path):
+    """The takeover's first moments still carry the policy's last command: not part of the kept segment."""
+    client, recorder, ctx, drive, _ = episode(tmp_path, record="interventions",
+                                              expert={"plugin": "fake_takeover", "late_s": 0.01})
+    run(client, drive)
+    flags = recorder.finish({"episode": 0, "result": client.wait_files(0)})
+    commanded = recorder.takes[0].commanded_sim_t - L.START
+    assert flags["takeover_t"] < commanded < flags["segment"][0] <= flags["takeover_t"] + 1 / 30 + 0.02
+    assert flags["segment"][0] - commanded == pytest.approx(dagger.IN_FORCE_S, abs=1e-3)
+    assert flags["segments"] == [[0.0, flags["segment"][0], "policy"], [*flags["segment"], "expert"]]

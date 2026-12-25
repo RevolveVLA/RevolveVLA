@@ -20,7 +20,7 @@ class IO:
 
     def __init__(self):
         self.t, self.stop, self.arm_trace, self.log = 1.0, lambda: False, [], []
-        self.client = SimpleNamespace(now=self.now)
+        self.client, self.commanded_t = SimpleNamespace(now=self.now), 1.0
 
     def now(self):
         self.t += 0.05

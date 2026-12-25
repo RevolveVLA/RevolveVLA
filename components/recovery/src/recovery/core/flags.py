@@ -12,6 +12,8 @@ With a hand-back (`live.handback`) the first intervention's data stays at the to
 
 An expert that judges its own clip adds `dropped`: why it is not to be kept (the task failed, no back-off, ...), else null.
 
+An expert's span (`segment`, `segments`) starts once its first command is in force, a few ms after `takeover_t`.
+
 Times are sim seconds since the episode's start (`takeover_sim_t`: the sim clock). Without a takeover `takeover_t` and the
 other takeover keys are null and `segments` is the policy's whole episode. `segment` is the span a recorder that keeps only
 the intervention asks for (the manifest copies it). The recipe reads the same name and `segments` (its plugin sources/recovery)."""

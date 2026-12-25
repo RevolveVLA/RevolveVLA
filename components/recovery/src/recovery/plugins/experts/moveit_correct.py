@@ -47,4 +47,5 @@ class MoveItCorrect:
 
     def takeover(self, ctx: LiveContext, why: str) -> Mapping[str, Any]:
         notes, dropped = self.expert.correct(stop=ctx.stop)
-        return {"expert": EXPERT, "notes": notes, "max_delta_action": max_delta_action(notes), "dropped": dropped}
+        return {"expert": EXPERT, "notes": notes, "max_delta_action": max_delta_action(notes), "dropped": dropped,
+                "commanded_sim_t": self.expert.io.commanded_t}

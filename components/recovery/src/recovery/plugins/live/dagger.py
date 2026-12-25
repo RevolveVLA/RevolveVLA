@@ -42,6 +42,7 @@ from .ros_state import RosState
 
 PARAMS = ("triggers", "expert", "record", "quota", "handback", "max_interventions", "rules")
 RECORDS = ("full", "interventions")
+IN_FORCE_S = 0.025      # an expert's command is in force this long after it went out (under a policy step, 1/30 s)
 
 
 @dataclass
@@ -60,6 +61,12 @@ class Takeover:
     delta_in: float | None = None       # max_delta_action at the takeover (the expert's first second)
     delta_out: float | None = None      # ... and at the hand-back (the policy's first second)
     error: str | None = None
+    commanded_sim_t: float | None = None        # when the expert's first command went out, when it says so
+
+    @property
+    def clip_sim_t(self) -> float:
+        """Where the expert's span starts: once its first command is in force (before that, the policy's last one is)."""
+        return self.sim_t if self.commanded_sim_t is None else max(self.sim_t, self.commanded_sim_t + IN_FORCE_S)
 
 
 @REGISTRY.register("live", "dagger")
@@ -172,7 +179,7 @@ class DAgger:
         at = lambda t, sim_t: round(min(max(sim_t - start, 0.0), end) if start is not None else min(t, end), 3)
         segments, spans, cursor = [], [], 0.0
         for tk in self.takes:
-            a = at(tk.t, tk.sim_t)
+            a = at(tk.t + tk.clip_sim_t - tk.sim_t, tk.clip_sim_t)
             b = end if tk.end_sim_t is None else at(tk.end_t, tk.end_sim_t)
             if a > cursor:
                 segments.append([cursor, a, "policy"])
@@ -183,7 +190,7 @@ class DAgger:
             segments.append([cursor, end, "policy"])
         failed = [bool(tk.error) or (tk.end_sim_t is None and not result["passed"]) for tk in self.takes]
         first = self.takes[0]
-        flags = {"takeover_t": spans[0][0], "takeover_sim_t": round(first.sim_t, 3), "trigger": first.trigger,
+        flags = {"takeover_t": round(at(first.t, first.sim_t), 3), "takeover_sim_t": round(first.sim_t, 3), "trigger": first.trigger,
                  "reason": first.reason, "phase": first.phase, "max_delta_action": first.delta_in, "expert": self.notes.get("expert"),
                  "expert_failure": any(failed), "segments": segments,
                  "segment": spans[0] if self.record == "interventions" and len(spans) == 1 else None}
@@ -193,7 +200,7 @@ class DAgger:
         if self.handback:
             flags["kept"] = spans if self.record == "interventions" else None
             flags["interventions"] = [
-                {"trigger": tk.trigger, "reason": tk.reason, "phase": tk.phase, "takeover_t": a, "handback_t": None if tk.end_sim_t is None else b,
+                {"trigger": tk.trigger, "reason": tk.reason, "phase": tk.phase, "takeover_t": round(at(tk.t, tk.sim_t), 3), "handback_t": None if tk.end_sim_t is None else b,
                  "handback_reason": tk.end_reason, "max_delta_action": {"takeover": tk.delta_in, "handback": tk.delta_out},
                  "expert_failure": bad} for tk, (a, b), bad in zip(self.takes, spans, failed)]
         return flags
@@ -263,5 +270,5 @@ class DAgger:
             self.error = t.error = f"{type(e).__name__}: {e}"
             self.notes = {"dropped": f"the expert raised {self.error}"} if getattr(self.expert, "judges_clips", False) else {}
             t.end_reason = None
-        t.delta_in = self.notes.get("max_delta_action")
+        t.delta_in, t.commanded_sim_t = self.notes.get("max_delta_action"), self.notes.get("commanded_sim_t")
         return {"expert": self.notes.get("expert"), "notes": self.notes.get("notes", self.error)}

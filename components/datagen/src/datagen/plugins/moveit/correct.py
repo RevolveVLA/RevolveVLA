@@ -41,6 +41,7 @@ class Correcting:
         """Take over -> (the notes, why the episode is not worth keeping or None)."""
         outer = stop or (lambda: False)
         self.io.begin_episode()
+        self.io.wait_for(lambda: self.io.commanded_t is not None, 5)          # the stream has taken over from the policy
         self.io.stop = outer
         self.log, self.t0 = [], self.io.client.now()
         self.T_cur, self.T_b, self.skip_link, self.s = self.T_h, None, None, self.closed

@@ -42,6 +42,7 @@ class RobotIO:
         self._twist, self._ref, self._thread, self._stop = (0.0, 0.0, 0.0), {}, None, threading.Event()   # the stream's state
         self._stream_error = None
         self.arm_trace, self._trace_until = [], 0.0      # (sim time, arm joints) while `record_arm` runs
+        self.commanded_t = None                    # sim time the stream's first command of this episode was out
         self.stop = lambda: False                  # polled with the episode's result: True -> Stopped
         self._seen = set(client.results)           # results already there: the episode being driven is a new one
         model, joint = joint_topic
@@ -78,7 +79,7 @@ class RobotIO:
         held where they are, until the expert moves them."""
         self._seen = set(self.client.results)
         self.end_episode()
-        self._twist, self._stream_error = (0.0, 0.0, 0.0), None
+        self._twist, self._stream_error, self.commanded_t = (0.0, 0.0, 0.0), None, None
         if not stream:
             return
         names = [j for c in self.joint_names for j in self.joint_names[c]]
@@ -166,6 +167,8 @@ class RobotIO:
                 self._publish_twist(twist)
                 for c, q in refs.items():
                     self._publish_point(c, q)
+                if self.commanded_t is None:
+                    self.commanded_t = self.client.now()
         except Exception as e:                              # `check` raises it in the expert: the episode has no action
             import sys
             import traceback

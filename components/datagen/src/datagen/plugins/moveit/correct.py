@@ -47,6 +47,7 @@ class Correcting:
         try:
             self.mark("correct", **vars(self.observe()))
             for attempt in range(1 + REGRASPS):
+                self.regrasped = False              # of this try: a bar lost in the pull before does not count
                 self.release()
                 moved = self.back.run(self.mark)
                 if attempt == 0:
@@ -61,6 +62,7 @@ class Correcting:
                 self.regrasped = True
                 if self.pull(outer):
                     break
+                self.regrasped = False
         except EpisodeOver:
             self.mark("episode_over")
         except Stopped:

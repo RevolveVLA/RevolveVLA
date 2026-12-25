@@ -5,6 +5,9 @@ FollowJointTrajectory goal leaves no action in the bag (DATAGEN-v2.md 5.2). Move
 it takes are in that frame."""
 from __future__ import annotations
 
+import math
+import time
+
 import numpy as np
 
 from .geometry import quat
@@ -19,6 +22,7 @@ class ArmPlanner:
         self.mp = MoveItPy(node_name=node_name, config_dict=moveit_params(repo, robot, urdf))
         self.group, self.tcp, self.plan_frame, self.execute = group, tcp, plan_frame, execute
         self.last_error = None          # tracking error of the most recent executed plan [rad], None when unknown
+        self.planning_s, self.limit_s = 0.0, math.inf      # wall time spent planning; at the limit nothing more is planned
         self.arm = self.mp.get_planning_component(group)
         self.psm = self.mp.get_planning_scene_monitor()
         self.model = self.mp.get_robot_model()
@@ -59,11 +63,27 @@ class ArmPlanner:
         g.update()
         return bool(found), g
 
+    def joints_at(self, seed, T) -> np.ndarray | None:
+        """IK of the TCP pose T (base frame) from `seed` as joint values, None without a solution."""
+        found, g = self.ik(seed, T)
+        return np.array(g.get_joint_group_positions(self.group)) if found else None
+
+    def tcp_pose(self, q) -> np.ndarray:
+        """FK: the TCP's 4x4 in the base frame at the joint values `q`."""
+        from moveit.core.robot_state import RobotState
+        g = RobotState(self.model)
+        g.set_to_default_values()
+        g.set_joint_group_positions(self.group, np.array(q))
+        g.update()
+        return np.array(g.get_global_link_transform(self.tcp))
+
     def run(self, planner: str, goal=None, pose=None, constraints=None, scale=None) -> bool:
         """Plan with the plan-request parameters `planner` (ompl_rrtc, pilz_lin, pilz_circ) to a RobotState `goal` or a TCP
         `pose` (base frame), then execute (stream) it -> whether a plan was found and streamed. How far the arm
         ended from that plan is left in `last_error`: planning and streaming can both succeed while the arm is still
         short of the goal, and the recorded action is the commanded reference, so nothing else would show it."""
+        if self.planning_s >= self.limit_s:
+            return False
         from geometry_msgs.msg import PoseStamped
         from moveit.planning import PlanRequestParameters
         from moveit_msgs.msg import Constraints
@@ -79,7 +99,9 @@ class ArmPlanner:
         prp = PlanRequestParameters(self.mp, planner)
         if scale is not None:
             prp.max_velocity_scaling_factor = prp.max_acceleration_scaling_factor = scale
+        started = time.monotonic()
         plan = self.arm.plan(single_plan_parameters=prp)
+        self.planning_s += time.monotonic() - started
         if constraints is not None:
             self.arm.set_path_constraints(Constraints())
         if not plan:

@@ -172,6 +172,10 @@ def status(arg):
         if d or tr:
             out.append(f"    data: {d.get('episodes', '-')} episodes; train: {tr.get('steps', '-')} steps, "
                        f"final loss {tr.get('final_loss', '-')}")
+        for n in ("recover", "dagger"):
+            if o := s.get(n, {}).get("outputs"):
+                out.append(f"    {n}: {o['episodes']} episodes" + (f", {len(o['errors'])} could not be run" if o.get("errors") else ""))
+                out += [f"      {job}: {why}" for job, why in o.get("errors", {}).items()]
         for n in ("eval_heldout", "eval_mined"):
             if s[n]["outputs"]:
                 out += fmt_table(n.split("_", 1)[1], s[n]["outputs"])

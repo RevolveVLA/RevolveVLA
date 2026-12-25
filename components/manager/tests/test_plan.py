@@ -9,6 +9,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
+from manager import cli  # noqa: E402
 from manager import plan as P  # noqa: E402
 
 from revolve_common import specs  # noqa: E402
@@ -302,7 +303,9 @@ def test_collect_datagen_recovery_recipe_dataset_train(paths):
     assert P.collect("datagen", dict(out=str(d)))[0]["val_dataset"] == str(d / "datasets" / "val")
     assert P.collect("recover", dict(out=str(paths.phases(1))))[1] == "no recovery manifest"
     write(paths.phases(1) / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=False)]))
-    assert P.collect("recover", dict(out=str(paths.phases(1)))) == (dict(episodes=1), None)
+    assert P.collect("recover", dict(out=str(paths.phases(1)))) == (dict(episodes=1, errors={}), None)
+    write(paths.phases(1) / "manifest.json", dict(episodes=[], errors={"train_0": "plan: no plan"}))
+    assert P.collect("recover", dict(out=str(paths.phases(1)))) == (dict(episodes=0, errors={"train_0": "plan: no plan"}), None)
     assert P.collect("recipe", dict(out=str(paths.recipe(1))))[1] == "no selection.json"
     write(paths.recipe(1) / "selection.json", dict(splits=dict(train=[1, 2], val=[3]), counts=[]))
     assert P.collect("recipe", dict(out=str(paths.recipe(1))))[0]["items"] == dict(train=2, val=1)
@@ -330,6 +333,22 @@ def test_collect_eval(paths):
     out, err = P.collect("eval_mined", dict(p, sets=["a", "heldout"]))              # several sets are pooled
     assert err is None and (out["rollouts"], out["first_try_passed"]) == (15, 9) and out["sets"]["a"]["first_try_pass_rate"] == 1.0
     assert "['b']" in P.collect("eval_mined", dict(p, sets=["a", "b"]))[1]
+
+
+def test_a_recovery_that_could_not_run_shows_in_the_summary_and_the_status(exp, paths, monkeypatch, capsys):
+    st = P.new_state(exp, SPEC)
+    st["turns"].append(P.new_turn(1))
+    finish(st, 1, "recover", episodes=0, errors={"train_0_r0_t0": "plan: no plan"})
+    finish(st, 1, "dagger", episodes=2, errors={})
+    P.save(st, paths)
+    turns = json.loads((paths.exp / "summary.json").read_text())["turns"]
+    assert turns[1]["recovery"] == dict(recover=dict(episodes=0, errors={"train_0_r0_t0": "plan: no plan"}), dagger=dict(episodes=2, errors={}))
+    assert "recovery" not in turns[0]
+    monkeypatch.setattr(cli, "REPO", paths.exp.parent.parent)
+    monkeypatch.setattr(cli, "exp_of", lambda arg: exp.name)
+    cli.status(exp.name)
+    out = capsys.readouterr().out
+    assert "recover: 0 episodes, 1 could not be run\n      train_0_r0_t0: plan: no plan" in out and "dagger: 2 episodes\n" in out
 
 
 def test_summary(exp, paths):

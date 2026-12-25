@@ -255,3 +255,18 @@ def test_select_unknown_label_is_value_error():
         L.select(rows(), colour="red")
     with pytest.raises(ValueError):
         L.select(rows(), **{"labels/source": "demo"})     # the column name is not a label name
+
+
+def test_a_clips_labels_carry_its_segment_and_whole_episodes_are_unchanged():
+    base = dict(kind="dagger", config_seed=1, scene="s", result="/r/episode_0.json", labels={})
+    whole, clip = (L.of_item(dict(base, segment=s), "train", 0, "sel") for s in (None, [2, 5.5]))
+    assert list(whole) == list(NAMES) and clip == {**whole, "segment_start": 2.0, "segment_end": 5.5}
+    assert L.span(whole) is None and L.span(clip) == (2.0, 5.5)
+    # no clip in the dataset: the columns of before; with one, every episode has both columns
+    assert set(L.columns(whole)) == {f"labels/{k}" for k in NAMES}
+    in_clips = L.columns(whole, True)
+    assert (in_clips["labels/segment_start"], in_clips["labels/segment_end"]) == (-1.0, -1.0)
+    assert L.of_row(in_clips) == whole and L.of_row(L.columns(clip, True)) == clip
+    # merged with a dataset that has no clip: its rows have no value in those columns
+    for gap in (None, float("nan")):
+        assert L.of_row({**L.columns(whole), "labels/segment_start": gap, "labels/segment_end": gap}) == whole

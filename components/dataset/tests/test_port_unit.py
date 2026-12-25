@@ -1,10 +1,11 @@
 """dataset.port.LogProblems: Rosetta's porter only logs what it does to a bad stream and carries on, so its log is read
 for problems (DATASET-v2.md section 8.4). The log lines here are Rosetta's exact strings at the pinned commit
 (rosetta_ros/ingest.py, offline/bag_frames.py, offline/port.py). Host only: port.py imports nothing heavy at module
-level."""
+level. And what port() cuts from the porter's frames for a clip (the porter and LeRobot faked)."""
 import importlib
 import logging
 import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -161,3 +162,95 @@ def test_failed_line_with_the_run_summary(root_logger):
     hits = [p for p in h.out if text.strip() in p]
     assert hits and all(p.startswith("port:") and names[1] in p for p in hits), h.out
     assert not any(names[0] in p for p in h.out), h.out
+
+
+# ------------------------------------------------------------------ clips
+
+def porter_frames(n):
+    """n frames as Rosetta's iter_bag_frames marks them (each a fresh (1,) bool per marker)."""
+    for i in range(n):
+        yield {"i": i, "is_first": [i == 0], "is_last": [i == n - 1], "is_terminal": [i == n - 1]}
+
+
+def marks(frames):
+    return [(f["i"], f["is_first"][0], f["is_last"][0], f["is_terminal"][0]) for f in frames]
+
+
+def test_clip_frames_are_an_episode_of_their_own():
+    from dataset.port import clip_frames
+    assert marks(clip_frames(porter_frames(10), 3, 3, 10)) == [(3, True, False, False), (4, False, False, False),
+                                                              (5, False, True, True)]
+
+
+@pytest.mark.parametrize("whole", [9, 11])
+def test_a_clip_of_a_bag_the_porter_lays_out_differently_fails(whole):
+    from dataset.port import clip_frames
+    with pytest.raises(RuntimeError, match="would be shifted"):
+        list(clip_frames(porter_frames(10), 3, 3, whole))
+
+
+@pytest.fixture
+def fake_porter(monkeypatch, tmp_path, root_logger):
+    """port.port() with Rosetta's porter and LeRobot's metadata faked: -> run(ticks) -> (the saved episodes
+    [(frames' marks, meta)], whether the porter's frame source was left as it is)."""
+    saved = []
+
+    def module(name, **attrs):
+        m = ModuleType(name)
+        m.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, m)
+        return m
+
+    class Metadata:
+        def save_episode(self, episode_index, episode_length, tasks, stats, metadata):
+            saved.append((episode_index, metadata))
+
+    def iter_bag_frames(bag_dir, specs):
+        return porter_frames(10)
+
+    def rosetta(raw_dir, **k):
+        rosetta_port.wrapped = rosetta_port.iter_bag_frames is not iter_bag_frames
+        for i, d in enumerate(sorted(raw_dir.iterdir())):
+            frames = marks(rosetta_port.iter_bag_frames(d, None))
+            Metadata().save_episode(i, len(frames), [], {}, {"frames": frames})
+
+    for name in ("lerobot", "lerobot.datasets", "rosetta_ros"):
+        module(name)
+    module("lerobot.datasets.dataset_metadata", LeRobotDatasetMetadata=Metadata)
+    rosetta_port = module("rosetta_ros.offline.port", port=rosetta, iter_bag_frames=iter_bag_frames)
+    module("rosetta_ros.offline", port=rosetta_port)
+    bag = tmp_path / "bag"
+    bag.mkdir()
+    (bag / "metadata.yaml").write_text("{}")
+
+    def run(labels, ticks):
+        from dataset.port import port
+        _, lengths, problems = port([bag] * len(labels), labels, "c.yaml", tmp_path / "work", ticks=ticks)
+        assert problems == [] and lengths == [len(m["frames"]) for _, m in saved]
+        assert rosetta_port.iter_bag_frames is iter_bag_frames, "restored"
+        return [m for _, m in saved], rosetta_port.wrapped
+    return run
+
+
+def labels_of(segment):
+    from dataset import labels as L
+    item = dict(kind="dagger", config_seed=1, scene="s", result="/r/episode_0.json", segment=segment, labels={})
+    return L.of_item(item, "train", 0, "sel")
+
+
+def whole_ticks():
+    return SimpleNamespace(first=0, frames=10, whole=None)
+
+
+def test_only_clips_are_cut(fake_porter):
+    clip = SimpleNamespace(first=6, frames=2, whole=10)
+    (a, b), wrapped = fake_porter([labels_of([1.0, 2.0]), labels_of(None)], [clip, whole_ticks()])
+    assert wrapped and [f[0] for f in a["frames"]] == [6, 7] and [f[0] for f in b["frames"]] == list(range(10))
+    assert (a["labels/segment_start"], a["labels/segment_end"]) == (1.0, 2.0)
+    assert (b["labels/segment_start"], b["labels/segment_end"]) == (-1.0, -1.0)
+
+
+def test_whole_episodes_go_the_porters_own_way(fake_porter):
+    (a,), wrapped = fake_porter([labels_of(None)], [whole_ticks()])
+    assert not wrapped and [f[0] for f in a["frames"]] == list(range(10))
+    assert not [k for k in a if "segment" in k]

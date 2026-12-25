@@ -76,7 +76,13 @@ def test_not_passed_items_are_refused(made):
 
 
 @pytest.mark.parametrize("over, needle", [
-    ({"segment": [1.0, 2.0]}, "a bag is converted whole"),
+    ({"segment": [2.0, 1.0]}, "labels: segment: [2.0, 1.0] is not [t0, t1]"),
+    ({"segment": [1.0, 1.0]}, "is not [t0, t1]"),
+    ({"segment": [-0.5, 1.0]}, "is not [t0, t1]"),
+    ({"segment": [1.0]}, "is not [t0, t1]"),
+    ({"segment": [1.0, float("nan")]}, "is not [t0, t1]"),
+    ({"segment": [True, 2.0]}, "is not [t0, t1]"),
+    ({"segment": "interventions"}, "is not [t0, t1]"),
     ({"kind": "mystery"}, "unknown item kind"),
     ({"config_seed": None}, "seed: None is not a int"),
     ({"bag": None}, "no `bag` or `result` path"),
@@ -101,10 +107,56 @@ def test_unreadable_or_empty_selection(made):
 
 def test_cli_converts_nothing_it_refuses(made, capsys, tmp_path):
     p, es, sel = made
-    selection(sel, train=[item(es[0], p.root, segment=[0.0, 1.0])])
+    selection(sel, train=[item(es[0], p.root, passed=False)])
     out = tmp_path / "ds"
     rc, text = cli_main(capsys, ["convert", "--selection", sel, "--turn", 1, "--out", out])
-    assert rc == 1 and "a bag is converted whole" in text and not out.exists()
+    assert rc == 1 and "only passed episodes" in text and not out.exists()
+
+
+def test_two_spans_of_one_episode_are_two_clips(made):
+    p, es, sel = made
+    selection(sel, train=[item(es[0], p.root, "dagger", segment=[2.0, 5.5]), item(es[0], p.root, "dagger", segment=[8, 12]),
+                          item(es[1], p.root)])
+    plan = M.read_selection(str(sel))
+    assert plan.problems == [] and [e.segment for e in plan.episodes] == [(2.0, 5.5), (8.0, 12.0), None]
+    assert plan.episodes[0].bag == plan.episodes[1].bag
+    assert [(e.labels.get("segment_start"), e.labels.get("segment_end")) for e in plan.episodes] == [
+        (2.0, 5.5), (8.0, 12.0), (None, None)]
+    assert "segment_start" not in plan.episodes[2].labels
+
+
+def check(sel):
+    plan = M.read_selection(str(sel))
+    return plan, M.check_inputs(plan.episodes, [], plan.task, plan.robot)
+
+
+def test_a_clip_counts_from_the_results_start(made):
+    p, es, sel = made
+    es = [p.episode(seed=4, duration_s=27.915, result_extra={"sim_time_start": 2.555})]
+    selection(sel, train=[item(es[0], p.root, "dagger", segment=[2.248, 27.915])])
+    plan, problems = check(sel)
+    (e,) = plan.episodes
+    assert problems == [] and e.start_s == 2.555 and e.duration_s == 27.915 and e.seconds == pytest.approx(25.667)
+
+
+@pytest.mark.parametrize("extra, segment, needle", [
+    ({}, [1.0, 2.0], "no sim_time_start"),
+    ({"sim_time_start": None}, [1.0, 2.0], "no sim_time_start"),
+    ({"sim_time_start": 3.9}, [1.0, 20.1], "ends after the episode"),
+])
+def test_an_unusable_clip_is_refused(made, extra, segment, needle):
+    p, es, sel = made
+    e = p.episode(seed=4, duration_s=20.0, result_extra=extra)
+    selection(sel, train=[item(e, p.root, "dagger", segment=segment)])
+    _, problems = check(sel)
+    assert len(problems) == 1 and f"{sel} train[0]" in problems[0] and needle in problems[0], problems
+
+
+def test_a_whole_item_needs_no_start(made):
+    p, es, sel = made
+    selection(sel, train=[item(es[0], p.root)])
+    plan, problems = check(sel)
+    assert problems == [] and plan.episodes[0].seconds == plan.episodes[0].duration_s
 
 
 def test_a_source_is_a_manifest_or_a_selection(made, capsys):
@@ -144,7 +196,7 @@ def test_a_selection_the_recipe_wrote_is_read(tmp_path, monkeypatch):
     shutil.copytree(recipe_comp / "tests" / "data", root)
     sources = {"base": {"plugin": "datagen", "manifest": "datagen/manifest.json"}, "rollouts": {"plugin": "rollouts", "run": "eval"},
                "recovery": {"plugin": "recovery", "run": "recovery", "kind": "phase"},
-               "dagger": {"plugin": "recovery", "run": "recovery", "kind": "dagger", "segment": "full"}}
+               "dagger": {"plugin": "recovery", "run": "recovery", "kind": "dagger", "segment": "interventions"}}
     recipe = dict(seed=0, sources=sources, take={"base": "all", "rollouts": 2, "recovery": {"approach": 2, "grasp": 1},
                                                  "dagger": {"grasp": 1, "open": 1}},
                   splits={"train": 0.5, "val": 0.5}, exclude=["eval/heldout"], out="out")
@@ -167,12 +219,4 @@ def test_a_selection_the_recipe_wrote_is_read(tmp_path, monkeypatch):
     assert all(e.labels["turn"] == 2 and e.labels["manifest"] == str(sel) for e in plan.episodes)
     assert {e.labels["expert"] for e in plan.episodes if e.labels["source"] == "recovery"} == {"moveit", ""}    # phase, dagger
     assert all(e.bag.is_dir() and e.result.is_file() for e in plan.episodes)
-    assert "segment" in json.dumps(M.read_selection(str(_with_segment(sel))).problems)
-
-
-def _with_segment(sel):
-    doc = json.loads(sel.read_text())
-    doc["splits"]["train"][0]["segment"] = [0.0, 1.0]
-    out = sel.with_name("segmented.json")
-    out.write_text(json.dumps(doc))
-    return out
+    assert sorted(e.segment for e in plan.episodes if e.segment) == [(8.0, 30.0), (12.0, 40.0)]     # the expert's spans

@@ -20,15 +20,20 @@ Only entries with `passed: true` are used, in manifest order; nothing is re-judg
 split label is the entry's `split` field, else the first part of a `<split>/<scene dir>/<file>` scene path.
 
 A selection's items are used in its order, `--split` picking its `train` or `val` items; the split label is the selection's
-split and `source` is `demo`, `rollout` or `recovery` after the item's kind. An item that did not pass (recipe `passed: any`) or
-that is a segment of an episode (recipe `segment: interventions`) is refused: nothing is re-judged and a bag is converted whole.
+split and `source` is `demo`, `rollout` or `recovery` after the item's kind. An item that did not pass (recipe `passed: any`) is
+refused: nothing is re-judged.
+
+An item with `segment: [t0, t1]` (recipe `segment: interventions`) is a clip: only the frames from t0 to t1 are converted,
+seconds from the episode's start on the evaluator's clock (the result's `sim_time_start`, not the bag's start). Each is the
+frame a whole conversion gives, so the first holds the command in force at t0. Two spans of one episode are two episodes of
+the dataset.
 
 ## Outputs
 
 | Output | Where | Read by |
 |---|---|---|
 | LeRobot v3.0 dataset | `<out>/` (`LeRobotDataset("revolve/dataset", root=<out>)`) | training |
-| Episode labels | `labels/<name>` columns of `<out>/meta/episodes` (source, seed, split, scene, episode, expert, attempt, turn, manifest) | training (`labels.select`) |
+| Episode labels | `labels/<name>` columns of `<out>/meta/episodes` (source, seed, split, scene, episode, expert, attempt, turn, manifest; with a clip also segment_start, segment_end, -1 for a whole episode) | training (`labels.select`) |
 | Contract used | `<out>/meta/rosetta_contract.yaml` | `merge` |
 | Build record | `<out>/meta/revolve_dataset.json`: inputs, per-episode frames and labels, checks, warnings, problems | `merge`, resume, people |
 | Failed build | `<out>.partial/`, kept for inspection | people |
@@ -49,9 +54,9 @@ Both commands run in the `revolve-dataset` image (Ubuntu 26.04, ROS 2 Lyrical, P
 check passes. Running the same inputs again keeps the finished dataset.
 
 Any problem fails the whole job: a result that is not passed, a bag missing a contract topic or unreadable, a message
-Rosetta drops, frames per episode more than 6 away from floor(duration_s x 30) or not what the bag's timing gives, the
-wrong features, task or labels. An action stream that starts after the first frame only gives a warning for
-now. `D` must be empty, missing or this component's dataset, and must not hold an input.
+Rosetta drops, frames per episode more than 6 away from floor(duration_s x 30) (a clip: its segment's length) or not what
+the bag's timing gives, the wrong features, task or labels. An action stream that starts after the first frame only gives
+a warning for now; in a clip it is a problem. `D` must be empty, missing or this component's dataset, and must not hold an input.
 
 Exit codes: 0 the dataset is at `D`; 1 a problem, listed on stderr and in the result line; 2 a bad command line.
 A refused run (bad arguments, failed input checks) leaves a finished dataset at `D` as it was. Once a rebuild starts,

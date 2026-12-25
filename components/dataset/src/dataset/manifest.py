@@ -22,6 +22,7 @@ import yaml
 from . import labels as L
 
 BAG_METADATA = "metadata.yaml"
+SEGMENT_SLACK_S = 0.001      # a recorder rounds a segment's times to the millisecond
 _UNREADABLE = object()       # a result file that could not be read (its problem is already listed)
 
 
@@ -32,6 +33,17 @@ class Episode:
     result: Path
     labels: dict
     duration_s: float | None = None     # the evaluator's, filled by check_inputs
+    start_s: float | None = None        # a clip's: the result's sim_time_start (the bag's clock at t = 0), likewise
+
+    @property
+    def segment(self) -> tuple[float, float] | None:
+        """A clip's [t0, t1], seconds from the episode's start on the evaluator's clock; None: the whole bag."""
+        return L.span(self.labels)
+
+    @property
+    def seconds(self) -> float:
+        """The length of what is converted."""
+        return self.segment[1] - self.segment[0] if self.segment else self.duration_s
 
 
 @dataclass
@@ -46,6 +58,12 @@ class Plan:
 def absolute(p) -> str:
     """p against the current directory, symlinks not resolved: the one spelling stored in labels and resume keys."""
     return os.path.abspath(p)
+
+
+def _time(v) -> float | None:
+    """v as seconds, None when it is not a finite number >= 0."""
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+    return float(v) if ok else None
 
 
 def _path(base: Path, p) -> Path:
@@ -113,8 +131,8 @@ def read(manifests, split=None, turn=0) -> Plan:
 
 def read_selection(selection, split=None, turn=0) -> Plan:
     """A recipe's selection.json (components/recipe: `splits: {name: [item]}`, absolute paths) -> the items of `split` (every split if
-    None) in the file's order, as `read` gives a manifest's entries. An item that did not pass, or is a segment of an episode, is a
-    problem: nothing is re-judged and bags are never cut. task and robot are the items' (those a source leaves out, such as a rollout's, take the others')."""
+    None) in the file's order, as `read` gives a manifest's entries. An item that did not pass is a problem: nothing is re-judged. An item
+    with a `segment` is a clip (only that span of its bag is converted). task and robot are the items' (those a source leaves out, such as a rollout's, take the others')."""
     plan, m = Plan(), absolute(selection)
     try:
         raw = Path(m).read_bytes()
@@ -139,8 +157,6 @@ def read_selection(selection, split=None, turn=0) -> Plan:
             elif it.get("passed") is not True:
                 plan.problems.append(f"inputs: {where}: `passed` is {it.get('passed')!r}: only passed episodes are converted "
                                      f"(recipe `passed: true`)")
-            elif it.get("segment") is not None:
-                plan.problems.append(f"inputs: {where}: segment {it['segment']}: a bag is converted whole (recipe `segment: full`)")
             else:
                 paths = {k: it.get(k) for k in ("bag", "result")}
                 if not all(isinstance(v, str) and v for v in paths.values()):
@@ -174,7 +190,8 @@ def bag_message_counts(bag: Path) -> dict:
 
 def check_inputs(episodes, contract_topics, task, robot) -> list[str]:
     """Before porting: every episode's result exists, says passed and is this task and robot, with a duration; its
-    bag exists and holds every contract topic with at least one message. Fills Episode.duration_s."""
+    bag exists and holds every contract topic with at least one message. A clip's segment ends within that duration,
+    and its result says when the episode started. Fills Episode.duration_s and a clip's start_s."""
     problems = []
     for ep in episodes:
         try:
@@ -188,11 +205,17 @@ def check_inputs(episodes, contract_topics, task, robot) -> list[str]:
             for k, want in (("task", task), ("robot", robot)):
                 if k in r and r[k] != want:
                     problems.append(f"inputs: {ep.where}: result {k} {r[k]!r} != {want!r}")
-            d = r.get("duration_s")
-            if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d < 0:
-                problems.append(f"inputs: {ep.where}: result {ep.result} has no duration_s ({d!r})")
-            else:
-                ep.duration_s = float(d)
+            ep.duration_s = _time(r.get("duration_s"))
+            if ep.duration_s is None:
+                problems.append(f"inputs: {ep.where}: result {ep.result} has no duration_s ({r.get('duration_s')!r})")
+            if ep.segment:
+                ep.start_s = _time(r.get("sim_time_start"))
+                if ep.start_s is None:
+                    problems.append(f"inputs: {ep.where}: result {ep.result} has no sim_time_start "
+                                    f"({r.get('sim_time_start')!r}), which a segment's times count from")
+                if ep.duration_s is not None and ep.segment[1] > ep.duration_s + SEGMENT_SLACK_S:
+                    problems.append(f"inputs: {ep.where}: segment {list(ep.segment)} ends after the episode "
+                                    f"(duration_s {ep.duration_s})")
         elif r is not _UNREADABLE:
             problems.append(f"inputs: {ep.where}: result {ep.result} is not a JSON object")
         if not (ep.bag / BAG_METADATA).is_file():

@@ -199,7 +199,7 @@ def convert(a) -> int:
         work = fresh_work(out)
         progress(stage="port", episodes_converted=0, episodes_total=len(eps))
         built, saved, problems = port.port([e.bag for e in eps], [e.labels for e in eps], cpath, work,
-                                           names=[e.where for e in eps])
+                                           names=[e.where for e in eps], ticks=bag_ticks)
         progress(stage="checks", episodes_converted=len(saved), episodes_total=len(eps))
         s = load_summary(built, problems) if built.is_dir() else None
         lengths = s["lengths"] if s else saved
@@ -210,7 +210,7 @@ def convert(a) -> int:
         else:
             problems.append(f"episodes: {len(lengths)} episodes built for {len(eps)} passed entries")
         for e, f, t in rows:
-            p, w = checks.convert_episode(e.where, f, e.duration_s, t, fps)
+            p, w = checks.convert_episode(e.where, f, e.seconds, t, fps)
             problems, warnings = problems + p, warnings + w
         if s is not None:
             problems += checks.dataset_problems(s, fps=fps, prompt=prompt, features=C.features(contract),
@@ -222,7 +222,7 @@ def convert(a) -> int:
             frames=sum(lengths), features=checks.features_of(s["info"]) if s else {},
             frame_tolerance=checks.FRAME_TOLERANCE, action_late_fails=checks.ACTION_LATE_FAILS,
             per_episode=[dict(manifest_entry=e.where, bag=str(e.bag), result=str(e.result), duration_s=e.duration_s,
-                              frames=f, offset=checks.frame_offset(f, e.duration_s, fps), bag_ticks=t.ticks,
+                              frames=f, offset=checks.frame_offset(f, e.seconds, fps), bag_ticks=t.ticks,
                               warmup_ticks=t.warmup, action_start_frames=t.action_late, labels=e.labels)
                          for e, f, t in rows])
         return finish("convert", out, work, built, rec, problems, warnings)
@@ -284,7 +284,7 @@ def parser() -> argparse.ArgumentParser:
     c = sub.add_parser("convert", allow_abbrev=False, help="the passed episodes of producer manifests -> one dataset")
     src = c.add_mutually_exclusive_group(required=True)
     src.add_argument("--manifest", action="append", help="a producer's manifest.json (repeatable, in order)")
-    src.add_argument("--selection", help="a recipe's selection.json: its passed items, whole episodes only")
+    src.add_argument("--selection", help="a recipe's selection.json: its passed items (a segment: that span only)")
     c.add_argument("--split", help="only the entries of this split (a selection's: its train / val items)")
     c.add_argument("--turn", type=int, required=True, help="the `turn` label of every episode")
     c.add_argument("--out", required=True, help="the dataset directory (built in <out>.partial/)")

@@ -12,15 +12,21 @@ own columns), so `LeRobotDataset(...).meta.episodes` carries them (DATASET-v2.md
   turn      --turn K
   manifest  the manifest's (or the recipe selection's) absolute path
 
+A clip (a selection item with a `segment` [t0, t1], seconds from its episode's start) also has segment_start and
+segment_end. Only a dataset that holds a clip has those two columns; its whole episodes hold -1 there.
+
 Fixed types, never null: LeRobot's metadata parquet writer keeps the first row's schema. Pure Python."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 PREFIX = "labels/"
 TYPES = {"source": str, "seed": int, "split": str, "scene": str, "episode": int, "expert": str, "attempt": int,
          "turn": int, "manifest": str}
 NAMES = tuple(TYPES)
+SEGMENT = ("segment_start", "segment_end")      # a clip's span [s]; the labels of a whole episode have neither
+WHOLE = -1.0                                    # their columns' value for a whole episode
 SOURCES = {"datagen": "demo", "recovery": "recovery"}      # the entry's producer block -> source
 ITEM_SOURCES = {"datagen": "demo", "rollout": "rollout", "phase": "recovery", "dagger": "recovery"}   # a selection item's kind
 
@@ -77,16 +83,38 @@ def of_item(item: dict, split: str, turn: int, selection: str) -> dict:
     episode = extra["episode"] if "episode" in extra else int(stem[8:]) if stem.startswith("episode_") and stem[8:].isdigit() else None
     d = dict(source=ITEM_SOURCES[kind], seed=item.get("config_seed"), split=split, scene=item.get("scene"), episode=episode,
              expert=extra.get("expert", ""), attempt=extra.get("attempt", -1), turn=turn, manifest=selection)
-    return {k: _typed(k, d[k]) for k in NAMES}
+    d = {k: _typed(k, d[k]) for k in NAMES}
+    if item.get("segment") is not None:
+        d.update(zip(SEGMENT, _span(item["segment"])))
+    return d
 
 
-def columns(labels: dict) -> dict:
-    return {PREFIX + k: labels[k] for k in NAMES}
+def _span(v) -> tuple[float, float]:
+    if not (isinstance(v, (list, tuple)) and len(v) == 2
+            and all(isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) for t in v)
+            and 0 <= v[0] < v[1]):
+        raise LabelError(f"segment: {v!r} is not [t0, t1] with 0 <= t0 < t1 (seconds from the episode's start)")
+    return float(v[0]), float(v[1])
+
+
+def span(labels: dict) -> tuple[float, float] | None:
+    """(t0, t1) of a clip's labels, None for a whole episode's."""
+    return tuple(labels[k] for k in SEGMENT) if SEGMENT[0] in labels else None
+
+
+def columns(labels: dict, clips: bool = False) -> dict:
+    """clips: the dataset holds a clip, so every episode gets the segment columns (LeRobot keeps the first row's
+    schema)."""
+    return {PREFIX + k: labels.get(k, WHOLE) for k in (NAMES + SEGMENT if clips else NAMES)}
 
 
 def of_row(row) -> dict:
     """A meta/episodes row (dict-like) -> its labels."""
-    return {k: row[PREFIX + k] for k in NAMES}
+    d = {k: row[PREFIX + k] for k in NAMES}
+    start = row.get(PREFIX + SEGMENT[0])      # None: no such column, or no value for it after a merge
+    if start is not None and start >= 0:
+        d.update({k: row[PREFIX + k] for k in SEGMENT})
+    return d
 
 
 def select(episodes, **want) -> list[int]:

@@ -6,7 +6,10 @@ n = duration // step + 1, and skips every tick before each observation stream ha
 every observation topic has a message received at or before t. So warmup = the ticks strictly before the latest of
 the observation topics' first receive times. A dataset episode with any other frame count lost or gained frames.
 Action streams do not gate warmup: an emitted frame whose tick comes before an action topic's first message holds
-zeros for that action (late_action_frames)."""
+zeros for that action (late_action_frames).
+
+A clip [t0, t1] is the porter's frames whose tick lies in it, so its Ticks count the ticks up to its end, and as
+warmup those before its first frame. The porter still reads the whole bag (port.clip_frames)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -18,6 +21,8 @@ class Ticks:
     ticks: int
     warmup: int
     action_late: dict = field(default_factory=dict)     # {action topic: emitted frames before its first message}
+    first: int = 0                  # a clip: the porter's frames before it
+    whole: int | None = None        # a clip: the porter's frames of the whole bag; None: all of them are converted
 
     @property
     def frames(self) -> int:
@@ -45,7 +50,8 @@ def late_action_frames(start_ns: int, step_ns: int, warmup: int, first_ns: int) 
     return max(0, ticks_before(start_ns, step_ns, first_ns) - warmup)
 
 
-def of_bag(bag: Path, obs_topics, fps: int, action_topics=()) -> Ticks:
+def of_bag(bag: Path, obs_topics, fps: int, action_topics=(), span_ns=None) -> Ticks:
+    """span_ns: a clip's (t0, t1) on the bag's clock [ns], both inclusive."""
     import rosbag2_py
     from rosetta.frames.resample import step_ns
     from rosetta_ros.bag_metadata import BAG_METADATA_KEY, read_bag_metadata
@@ -70,8 +76,14 @@ def of_bag(bag: Path, obs_topics, fps: int, action_topics=()) -> Ticks:
         # metadata.yaml counts messages on them (manifest.check_inputs), so the data itself is short or damaged
         raise ValueError(f"no message could be read on {missing}")
     warmup = min(n, ticks_before(start, step, max(first[t] for t in obs_topics)))
+    skipped, whole = 0, None
+    if span_ns is not None:
+        t0, t1 = span_ns
+        begin = max(warmup, ticks_before(start, step, t0))                    # the first tick at or after t0
+        end = max(begin, min(n, ticks_before(start, step, t1 + 1)))           # past the last one at or before t1
+        skipped, whole, warmup, n = begin - warmup, n - warmup, begin, end
     late = {t: min(n - warmup, late_action_frames(start, step, warmup, first[t])) for t in action_topics}
-    return Ticks(n, warmup, late)
+    return Ticks(n, warmup, late, skipped, whole)
 
 
 def of_episodes(episodes, contract_path, fps: int) -> tuple[list[Ticks], list[str]]:
@@ -80,8 +92,12 @@ def of_episodes(episodes, contract_path, fps: int) -> tuple[list[Ticks], list[st
     obs, actions = topics(contract_path)
     out, problems = [], []
     for e in episodes:
+        span_ns = tuple(round((e.start_s + t) * 1e9) for t in e.segment) if e.segment else None
         try:
-            out.append(of_bag(e.bag, obs, fps, actions))
+            out.append(of_bag(e.bag, obs, fps, actions, span_ns))
         except Exception as ex:      # rosbag2 raises RuntimeError and friends for a missing or damaged file
             problems.append(f"inputs: {e.where}: bag {e.bag} unreadable by rosbag2 ({type(ex).__name__}: {ex})")
+            continue
+        if e.segment and not out[-1].frames:
+            problems.append(f"inputs: {e.where}: segment {list(e.segment)} holds no frame of bag {e.bag}")
     return out, problems

@@ -363,3 +363,11 @@ def test_several_problems_all_listed():
     probs = problems(s)
     for prefix in ("task:", "labels:", "features:"):
         assert any(p.startswith(prefix) for p in probs), (prefix, probs)
+
+
+def test_a_late_action_fails_a_clip():
+    # its first frame must hold the command in force, never zeros (a whole episode only warns)
+    clip = Ticks(605, 5, {HAND: 2}, first=3, whole=900)
+    probs, warns = K.convert_episode(NAME, 600, 20.0, clip, 30)
+    assert warns == [] and len(probs) == 1 and probs[0].startswith("frames:") and HAND in probs[0]
+    assert K.convert_episode(NAME, 600, 20.0, Ticks(605, 5, {HAND: 0}, first=3, whole=900), 30) == ([], [])

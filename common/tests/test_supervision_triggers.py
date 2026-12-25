@@ -177,3 +177,66 @@ def test_stall_window_restarts_with_the_phase(task):
     stream = [*ticks(8, "approach", values=DONE, joints=ARM, base=BASE),
               *ticks(8, "grasp", t0=0.8, values=DONE, joints=ARM, base=BASE)]
     assert run(task, STALL, stream) is None
+
+
+# ------------------------------------------------------------------ grip: near_miss, retry_loop, lost_grip
+GRIP = {"finger": "panda_finger_joint1", "contacts": "grasp.done[0]"}
+NEAR = {"plugin": "near_miss", "distance": "approach.done[0]", "for_s": 1.5, **GRIP}
+RETRY = {"plugin": "retry_loop", "count": 3, **GRIP}
+LOST = {"plugin": "lost_grip", "for_s": 0.5, **GRIP}
+
+
+def hand(*steps, phase="approach", distance=0.05, door=0.0, dt=0.1):
+    """Ticks from (seconds, measured finger opening, fingers on the handle) steps."""
+    out = []
+    for seconds, opening, fingers in steps:
+        for _ in range(int(round(seconds / dt))):
+            values = {"approach.done[0]": distance, "grasp.done[0]": fingers, "open.done[0]": door}
+            out.append(Tick(len(out) * dt, phase, values, {"panda_finger_joint1": opening}))
+    return out
+
+
+def test_near_miss_fires_when_the_hand_closed_near_the_target_on_nothing(task):
+    f = run(task, NEAR, hand((1.0, 0.04, 0), (2.0, 0.0, 0)))
+    assert f.trigger == "near_miss" and f.t == pytest.approx(2.5) and "0.050 m" in f.reason
+
+
+@pytest.mark.parametrize("ticks_", [
+    hand((3.0, 0.04, 0)),                                          # open
+    hand((1.0, 0.04, 0), (3.0, 0.0054, 2)),                        # both fingers on the handle
+    hand((1.0, 0.04, 0), (3.0, 0.0054, 0)),                        # stopped short of empty: something is in the hand
+    hand((1.0, 0.04, 0), (1.0, 0.0, 0), (1.0, 0.04, 0)),           # reopened before for_s
+    hand((1.0, 0.04, 0), (3.0, 0.0, 0), distance=0.5)],            # closed far from the target
+    ids=["open", "held", "stopped", "reopened", "far"])
+def test_near_miss_does_not_fire_without_an_empty_close_near_the_target(task, ticks_):
+    assert run(task, NEAR, ticks_) is None
+
+
+def test_near_miss_reads_the_measured_finger_not_what_a_tick_lacks(task):
+    assert run(task, NEAR, [Tick(i * 0.1, "approach", {"approach.done[0]": 0.05}) for i in range(40)]) is None
+
+
+def test_retry_loop_fires_at_the_third_empty_close_in_a_row(task):
+    close = [(0.5, 0.04, 0), (0.3, 0.015, 0), (0.5, 0.0, 0)]
+    f = run(task, RETRY, hand(*close * 3))
+    assert f.trigger == "retry_loop" and f.t == pytest.approx(3.4, abs=0.15)
+    assert run(task, RETRY, hand(*close * 2)) is None
+    assert run(task, RETRY, hand(*close * 2, (0.5, 0.04, 0), (0.5, 0.0054, 2), *close * 2)) is None    # a hold starts over
+    assert run(task, RETRY, hand((5.0, 0.0, 0))) is None                                    # closed from the start: no try
+
+
+def test_lost_grip_fires_when_a_held_target_stays_lost_with_the_phase_not_done(task):
+    held, gone = (1.0, 0.0054, 2), (1.0, 0.003, 0)                  # the weakened grip's finger ends at its command
+    f = run(task, LOST, hand(held, gone, phase="open"))
+    assert f.trigger == "lost_grip" and f.phase == "open" and f.t == pytest.approx(1.5)
+    assert run(task, LOST, hand(held, (0.3, 0.04, 0), held, phase="open")) is None          # regained within for_s
+    assert run(task, LOST, hand((1.0, 0.04, 0), gone, phase="open")) is None                # never held
+    assert run(task, LOST, hand(held, gone, phase="open", door=1.2)) is None                # the door is open: done
+
+
+@pytest.mark.parametrize("spec, path", [({**NEAR, "distance": "approach.done[9]"}, "distance"),
+                                        ({**NEAR, "contacts": "nope"}, "contacts"),
+                                        ({**LOST, "contacts": "nope"}, "contacts")])
+def test_the_grip_triggers_name_an_unknown_value_key(task, spec, path):
+    with pytest.raises(specs.SpecError, match=rf"triggers\[0\].{path}"):
+        build([spec], task)

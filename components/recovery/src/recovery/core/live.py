@@ -148,6 +148,11 @@ def errors(run: Path) -> dict[str, str]:
             if entry["tries"] and entry["tries"][-1]["record"].get("error")}
 
 
+def dropped(run: Path) -> dict[str, str]:
+    """The takeovers whose expert's clip is not worth keeping -> {"<set>/<rollout>": why}."""
+    return {f"{name}/{key}": f["dropped"] for name, key, _, _, f in tries(run) if f.get("dropped")}
+
+
 def summary(run: Path) -> dict:
     """The one-line health check of a live run (`run`: its dir)."""
     n = taken = recovered = ok = interventions = handbacks = after = 0
@@ -167,18 +172,19 @@ def summary(run: Path) -> dict:
         back = sum(i["handback_t"] is not None for i in f.get("interventions", ()))
         handbacks += back
         after += bool(back and rec["passed"] and f["segments"][-1][2] == "policy")      # the policy finished it
-    return {"policy_only_success": ok, "takeovers": taken, "reasons": dict(reasons), "recovered": recovered,
+    lost = dropped(run)
+    return {**({"dropped": lost} if lost else {}), "policy_only_success": ok, "takeovers": taken, "reasons": dict(reasons), "recovered": recovered,
             "expert_frames_s": round(expert_s, 2), "episodes": n, "interventions": interventions, "handbacks": handbacks,
             "policy_success_after_handback": after}
 
 
 def entries(run: Path, out: Path, spec: RecoverySpec) -> list[dict]:
     """The manifest entries (paths relative to `out`) of the live run `run`: one per episode with a takeover (`keep: successes`
-    leaves out the failed ones)."""
+    leaves out the failed ones; a clip its expert dropped is left out too, see `dropped`)."""
     rel = lambda p: os.path.relpath(p, out)
     found = []
     for set_name, key, i, rec, f in tries(run):
-        if f["takeover_t"] is None or (spec.keep == "successes" and not rec["passed"]):
+        if f["takeover_t"] is None or f.get("dropped") or (spec.keep == "successes" and not rec["passed"]):
             continue
         bag = rec.get("bag")
         found.append({

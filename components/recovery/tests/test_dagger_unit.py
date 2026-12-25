@@ -167,3 +167,43 @@ def test_validate_names_the_yaml_path_of_what_is_wrong(tmp_path):
             REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
     spec = spec_of(triggers=[PHASE_TIME], expert={"plugin": "fake_takeover"})
     REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+
+
+RULES = {"budget_s": 90, "phases": {"open": {"while": {"for_s": 30}}}, "sanity": {"robot_contacts": {"for_s": 8}}}
+
+
+def test_the_rules_go_to_the_evaluator_before_the_episode_starts_and_only_when_the_spec_has_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(dagger.DAgger, "send_rules", lambda self, ctx: LOG.append(("rules", self.rules)))
+    client, recorder, ctx, drive, _ = episode(tmp_path, rules=RULES)
+    assert LOG[-1] == ("rules", RULES)                                             # the recorder's drive: before the start
+    run(client, drive)
+    assert [x[0] for x in LOG if isinstance(x, tuple)] == ["prepare", "rules", "start", "takeover"]
+    LOG.clear()
+    client, recorder, ctx, drive, _ = episode(tmp_path)
+    assert not [x for x in LOG if x[0] == "rules"]
+
+
+def test_rules_that_do_not_fit_the_task_are_refused_before_anything_runs():
+    for rules, match in [({"budget": 3}, "live.rules.budget"), ({"phases": {"open": {"for_s": 1}}}, "live.rules.phases.open.for_s")]:
+        with pytest.raises(SpecError, match=match):
+            spec = spec_of(triggers=[PHASE_TIME], rules=rules)
+            REGISTRY.create("live", "dagger", spec, spec.live.params)
+    for rules, match in [({"phases": {"fly": {"timeout_s": 3}}}, "unknown phase"), ({"sanity": {"x": {"for_s": 1}}}, "unknown check")]:
+        spec = spec_of(triggers=[PHASE_TIME], rules=rules)
+        with pytest.raises(SpecError, match=match):
+            REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+    spec = spec_of(triggers=[PHASE_TIME], rules=RULES)
+    REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+
+
+def test_an_expert_that_judges_its_clip_has_why_not_to_keep_it_in_the_sidecar(tmp_path):
+    def dropped(script=None, **expert):
+        out = tmp_path / str(len(list(tmp_path.iterdir())))                        # its own sim folder
+        out.mkdir()
+        client, recorder, ctx, drive, _ = episode(out, script, expert={"plugin": "fake_takeover", **expert})
+        run(client, drive)
+        return recorder.finish({"episode": 0, "result": client.wait_files(0)})
+    assert dropped(judges=True)["dropped"] is None
+    assert dropped(judges=True, drop="no regrasp")["dropped"] == "no regrasp"
+    assert dropped(Script(expert_works=False, end_s=4.0), judges=True, drop="no regrasp")["dropped"].startswith("the task failed")
+    assert "dropped" not in dropped()                                             # an expert that does not judge: as before

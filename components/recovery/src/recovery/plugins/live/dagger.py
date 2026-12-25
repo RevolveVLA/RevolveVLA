@@ -10,7 +10,10 @@ Params (yaml `live: {plugin: dagger, ...}`): `triggers` (required: supervision t
 manifest keeps only the expert's span of the episode, the sidecar's `segment`; default full), `quota` {phase: takeovers wanted}
 (a phase at its quota, or not listed once a quota is given, gets no more takeovers: the evaluator's verdict stands; default none),
 `handback` (default `none`; see handback.py: `{when: phase_done | after_s, after_s, settle_s}`), `max_interventions` (takeovers per
-episode; default 1 one-way, 3 with a handback; after the last one the policy runs on to the verdict).
+episode; default 1 one-way, 3 with a handback; after the last one the policy runs on to the verdict),
+`rules` (what the evaluator allows these supervised episodes, revolve_common.episode_rules: e.g. longer time-outs, so a mistake can
+be corrected before the episode ends; default none). An expert that says whether its clip is worth keeping (`dropped` in what
+`takeover` returns: a reason, or None) has it in the sidecar, with a failed task as a reason too: such episodes are not kept.
 
 State machine of an episode (one-way = the first expert state never ends):
   POLICY --trigger fires--> EXPERT --hand-back condition--> POLICY (supervisor re-armed, quiet for settle_s) --trigger--> EXPERT ...
@@ -25,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from datagen.core.spec import SpecError
-from revolve_common import specs
+from revolve_common import episode_rules, specs
 from revolve_common.supervision import LiveSource, build
 
 from ...core.interfaces import Drive, LiveContext
@@ -33,9 +36,10 @@ from ...core.registry import REGISTRY
 from ...core.robot import arm_of
 from ...core.scan import load_task
 from . import handback as hb
+from . import rules as episode
 from .ros_state import RosState
 
-PARAMS = ("triggers", "expert", "record", "quota", "handback", "max_interventions")
+PARAMS = ("triggers", "expert", "record", "quota", "handback", "max_interventions", "rules")
 RECORDS = ("full", "interventions")
 
 
@@ -83,6 +87,12 @@ class DAgger:
         if n is not None and n > 1 and self.handback is None:
             raise SpecError("live.max_interventions: more than 1 needs a `handback` (without one the expert never gives control back)")
         self.max_interventions = n or (3 if self.handback else 1)
+        self.rules = params.get("rules")
+        if self.rules is not None:
+            try:
+                episode_rules.parse(self.rules, "live.rules")
+            except specs.SpecError as e:
+                raise SpecError(str(e)) from None
         self.taken: Takeover | None = None          # the first intervention of the episode
         self.takes: list[Takeover] = []
         self.pending: Takeover | None = None        # the one whose expert drives (or is about to)
@@ -96,6 +106,9 @@ class DAgger:
 
     def make_expert(self):
         return REGISTRY.create("expert", self.expert_ref[0], self.spec, self.expert_ref[1])
+
+    def send_rules(self, ctx: LiveContext) -> None:
+        episode.send(ctx.client, self.rules)
 
     def make_supervisor(self):
         try:
@@ -111,6 +124,11 @@ class DAgger:
         if unknown := [p for p in self.quota or () if p not in phases]:
             raise SpecError(f"live.quota: unknown phase {unknown} (phases of {spec.task}: {', '.join(phases)})")
         self.spec = spec
+        if self.rules is not None:
+            try:
+                episode_rules.apply(episode_rules.parse(self.rules), task.task, task.sanity, "live.rules")
+            except specs.SpecError as e:
+                raise SpecError(str(e)) from None
         self.make_supervisor()
         self.make_expert()
 
@@ -126,6 +144,8 @@ class DAgger:
         self.takes, self.quiet_until, self.last_t = [], 0.0, 0.0
         self.jumps = hb.Jumps(self.source.joints, arm_of(self.spec.robot, specs.REPO_SPECS).joints, ctx.client.now)
         self.expert.prepare(ctx)
+        if self.rules is not None:
+            self.send_rules(ctx)
         ctx.gate.check = self.check
         ctx.stop.check = self.expert_done
 
@@ -166,6 +186,9 @@ class DAgger:
                  "reason": first.reason, "phase": first.phase, "max_delta_action": first.delta_in, "expert": self.notes.get("expert"),
                  "expert_failure": any(failed), "segments": segments,
                  "segment": spans[0] if self.record == "interventions" and len(spans) == 1 else None}
+        if "dropped" in self.notes:
+            failed_task = None if result["passed"] else f"the task failed ({result.get('failed_phase')}: {result.get('reason')})"
+            flags["dropped"] = failed_task or self.notes["dropped"]
         if self.handback:
             flags["kept"] = spans if self.record == "interventions" else None
             flags["interventions"] = [

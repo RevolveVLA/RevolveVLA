@@ -73,15 +73,17 @@ def entries(out: Path, job_dir: Path, failure: Failure, spec: RecoverySpec) -> l
 
 
 def build(out: Path, spec: RecoverySpec, jobs: Sequence[tuple[Failure, Path]], created: str | None = None,
-          live: Sequence[dict] = (), errors: Mapping[str, str] | None = None) -> dict:
+          live: Sequence[dict] = (), errors: Mapping[str, str] | None = None,
+          dropped: Mapping[str, str] | None = None) -> dict:
     """The manifest of the jobs `(failure, job dir)`, in this order (the caller makes it deterministic), then the `live`
-    entries (core/live.py: `recovery.kind` "dagger"); `errors`: the jobs and rollouts that could not be run."""
+    entries (core/live.py: `recovery.kind` "dagger"); `errors`: the jobs and rollouts that could not be run; `dropped`: the live
+    takeovers not kept, with why (the key is there only when there are some)."""
     found = [e for f, d in jobs for e in entries(out, d, f, spec)] + list(live)
     return {"task": spec.task, "robot": spec.robot,
             "created": created or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "episodes": found,
             "counts": {"jobs": len(jobs), "scenes": len({e["seed"] for e in found}), "attempted": len(found),
                        "passed": sum(e["passed"] for e in found)},
-            "errors": dict(errors or {})}
+            "errors": dict(errors or {}), **({"dropped": dict(dropped)} if dropped else {})}
 
 
 write, created = datagen_manifest.write, datagen_manifest.created

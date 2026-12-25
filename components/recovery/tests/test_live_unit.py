@@ -272,3 +272,16 @@ def test_the_quota_tally_counts_every_intervention_of_an_episode(tmp_path):
     (tmp_path / "episode_1.interventions.json").write_text(json.dumps(
         {"phase": "approach", "interventions": [{"phase": "approach"}, {"phase": "grasp"}, {"phase": "grasp"}]}))
     assert flags.tally(tmp_path) == {"approach": 2, "grasp": 2}
+
+
+def test_the_correcting_expert_checks_its_params_and_its_task():
+    from recovery.core.registry import REGISTRY
+    from recovery.plugins.experts import moveit_correct  # noqa: F401  (registers it)
+    spec = parse(RAW)
+    REGISTRY.create("expert", "moveit_correct", spec, {"backoff_m": 0.08, "planning_s": 10})
+    for params, match in [({"back": 1}, "live.expert.back: unknown key"), ({"backoff_m": 0}, "live.expert.backoff_m"),
+                          ({"planning_s": "1"}, "live.expert.planning_s")]:
+        with pytest.raises(SpecError, match=match):
+            REGISTRY.create("expert", "moveit_correct", spec, params)
+    with pytest.raises(SpecError, match="has an expert for"):
+        REGISTRY.create("expert", "moveit_correct", dataclasses.replace(spec, task="stack_cups"), {})

@@ -272,3 +272,18 @@ def test_a_handback_re_enters_the_served_drive_with_a_fresh_chunk_and_the_policy
     cuts = [(x, y) for x, y in zip(steps, steps[1:]) if y[0] != x[0] and x[1] < 19]
     assert len(cuts) == 1 and cuts[0][1] == (cuts[0][0][0] + 1, 0) and steps[-1][0] >= cuts[0][1][0]
     assert FakeServed.closed == 1
+
+
+def test_a_dropped_clip_is_no_manifest_entry_and_the_manifest_and_summary_say_why(tmp_path, capsys):
+    live = {"expert": {"plugin": "fake_takeover", "judges": True, "drop": "no regrasp"}, "record": "interventions"}
+    code, _, err = recover(tmp_path, write_spec(tmp_path, live=live, keep="all"), "live", capsys=capsys)
+    assert code == 0, err
+    m = manifest(tmp_path)
+    assert m["episodes"] == [] and len(m["dropped"]) == 3 and set(m["dropped"].values()) == {"no regrasp"}
+    summary = json.loads((out_of(tmp_path) / "live" / "summary.json").read_text())
+    assert summary["takeovers"] == 3 and summary["dropped"] == m["dropped"]
+
+
+def test_a_run_without_dropped_clips_has_no_such_key(tmp_path, capsys):
+    recover(tmp_path, write_spec(tmp_path), "live", capsys=capsys)
+    assert "dropped" not in manifest(tmp_path) and "dropped" not in json.loads((out_of(tmp_path) / "live" / "summary.json").read_text())

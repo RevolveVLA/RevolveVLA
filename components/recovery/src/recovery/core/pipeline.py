@@ -239,12 +239,12 @@ class Pipeline:
         """state.json, manifest.json (merged from the job logs, in run order) and report.md."""
         self.state.save()
         data, path = self.state.data, self.out / "manifest.json"
-        live, errors = (), {k: j["reason"] for k, j in data.get("jobs", {}).items() if j["status"] == "error"}
+        live, dropped, errors = (), {}, {k: j["reason"] for k, j in data.get("jobs", {}).items() if j["status"] == "error"}
         if self.spec.live:
-            live = lv.entries(self.live_dir, self.out, self.spec)
+            live, dropped = lv.entries(self.live_dir, self.out, self.spec), lv.dropped(self.live_dir)
             if self.live_dir == self.out / lv.LIVE:             # a coupled evaluation reports its rollouts' errors itself
                 errors |= lv.errors(self.live_dir)
-        manifest = mf.build(self.out, self.spec, self._job_dirs(), mf.created(path), live, errors)
+        manifest = mf.build(self.out, self.spec, self._job_dirs(), mf.created(path), live, errors, dropped)
         mf.write(path, manifest)
         if "failures" in data:
             (self.out / "report.md").write_text(report.render(

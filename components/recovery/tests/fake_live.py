@@ -108,7 +108,8 @@ class FakeExpert:
 
     def __init__(self, spec, params):
         self.fail, self.raises, self.drives = params.get("fail", False), params.get("raises", False), params.get("drives", False)
-        self.verdict = {"dropped": params.get("drop")} if params.get("judges") else {}
+        self.lucky, self.judges_clips = params.get("lucky", False), params.get("judges", False)
+        self.verdict = {"dropped": params.get("drop")} if self.judges_clips else {}
 
     def prepare(self, ctx):
         LOG.append(("prepare", ctx.task))
@@ -116,6 +117,7 @@ class FakeExpert:
     def takeover(self, ctx, why):
         LOG.append(("takeover", why))
         if self.raises:
+            ctx.client.finished = self.lucky                                   # the episode passes all the same
             raise RuntimeError("planner died")
         if self.drives:
             while not ctx.stop() and not ctx.client.has_result(0):

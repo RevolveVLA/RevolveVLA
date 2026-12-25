@@ -20,6 +20,8 @@ NUMBERS = ("backoff_m", "planning_s")
 
 @REGISTRY.register("expert", "moveit_correct")
 class MoveItCorrect:
+    judges_clips = True             # `takeover` says `dropped`; one that raises is dropped too (plugins/live/dagger.py)
+
     def __init__(self, spec, params: Mapping[str, Any]):
         from datagen.plugins.moveit.correct import CORRECTORS
         if unknown := sorted(set(params) - {*NUMBERS, "repo"}):

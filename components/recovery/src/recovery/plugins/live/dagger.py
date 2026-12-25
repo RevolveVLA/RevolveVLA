@@ -13,7 +13,8 @@ manifest keeps only the expert's span of the episode, the sidecar's `segment`; d
 episode; default 1 one-way, 3 with a handback; after the last one the policy runs on to the verdict),
 `rules` (what the evaluator allows these supervised episodes, revolve_common.episode_rules: e.g. longer time-outs, so a mistake can
 be corrected before the episode ends; default none). An expert that says whether its clip is worth keeping (`dropped` in what
-`takeover` returns: a reason, or None) has it in the sidecar, with a failed task as a reason too: such episodes are not kept.
+`takeover` returns: a reason, or None) has it in the sidecar, with a failed task as a reason too: such episodes are not kept. Such
+an expert says so (`judges_clips`), so that a takeover it raised in, which returns nothing, is dropped as well.
 
 State machine of an episode (one-way = the first expert state never ends):
   POLICY --trigger fires--> EXPERT --hand-back condition--> POLICY (supervisor re-armed, quiet for settle_s) --trigger--> EXPERT ...
@@ -188,7 +189,7 @@ class DAgger:
                  "segment": spans[0] if self.record == "interventions" and len(spans) == 1 else None}
         if "dropped" in self.notes:
             failed_task = None if result["passed"] else f"the task failed ({result.get('failed_phase')}: {result.get('reason')})"
-            flags["dropped"] = failed_task or self.notes["dropped"]
+            flags["dropped"] = self.notes["dropped"] if self.error else failed_task or self.notes["dropped"]
         if self.handback:
             flags["kept"] = spans if self.record == "interventions" else None
             flags["interventions"] = [
@@ -260,7 +261,7 @@ class DAgger:
         except Exception as e:                      # a failed expert ends the try (the evaluator times it out), not the run
             traceback.print_exc(file=sys.stderr)
             self.error = t.error = f"{type(e).__name__}: {e}"
-            self.notes = {}
+            self.notes = {"dropped": f"the expert raised {self.error}"} if getattr(self.expert, "judges_clips", False) else {}
             t.end_reason = None
         t.delta_in = self.notes.get("max_delta_action")
         return {"expert": self.notes.get("expert"), "notes": self.notes.get("notes", self.error)}

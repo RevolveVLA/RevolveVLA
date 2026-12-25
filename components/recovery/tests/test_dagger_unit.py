@@ -207,3 +207,15 @@ def test_an_expert_that_judges_its_clip_has_why_not_to_keep_it_in_the_sidecar(tm
     assert dropped(judges=True, drop="no regrasp")["dropped"] == "no regrasp"
     assert dropped(Script(expert_works=False, end_s=4.0), judges=True, drop="no regrasp")["dropped"].startswith("the task failed")
     assert "dropped" not in dropped()                                             # an expert that does not judge: as before
+
+
+def test_an_expert_that_judges_its_clip_and_raises_has_it_dropped_even_when_the_episode_passes(tmp_path):
+    def flags_of(name, **expert):
+        out = tmp_path / name
+        out.mkdir()
+        client, recorder, ctx, drive, _ = episode(out, expert={"plugin": "fake_takeover", "raises": True, "lucky": True, **expert})
+        _, result = run(client, drive)
+        assert result["passed"]                                                   # a pass by luck
+        return recorder.finish({"episode": 0, "result": client.wait_files(0)})
+    assert flags_of("judging", judges=True)["dropped"] == "the expert raised RuntimeError: planner died"
+    assert "dropped" not in flags_of("plain")                                     # moveit_takeover's kind: as before

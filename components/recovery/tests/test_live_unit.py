@@ -212,7 +212,10 @@ def test_loose_grip_replays_with_the_hand_never_closed_past_squeeze_m():
     s = loose_grip.perturb(src, {"squeeze_m": 0.003})
     assert (s.positions["arm"] == src.positions["arm"]).all() and (s.base == src.base).all()
     assert (s.positions["hand"] == np.maximum(src.positions["hand"], 0.003)).all() and s.positions["hand"].min() == 0.003
-    assert EVAL.create("policy", "loose_grip", None, {"squeeze_m": 0.003}).perturbation(item()) == {"name": "loose_grip", "squeeze_m": 0.003}
+    late = loose_grip.perturb(src, {"squeeze_m": 0.003, "from_s": 2.0}).positions["hand"]
+    assert (late[:60] == src.positions["hand"][:60]).all() and late[:60].min() < 0.003 and late[60:].min() == 0.003       # from 2 s on
+    assert EVAL.create("policy", "loose_grip", None, {"squeeze_m": 0.003}).perturbation(item()) == {"name": "loose_grip", "squeeze_m": 0.003,
+                                                                                                    "from_s": 0.0}
     with pytest.raises(Exception, match="squeeze_m is required"):
         EVAL.create("policy", "loose_grip", None, {})
 

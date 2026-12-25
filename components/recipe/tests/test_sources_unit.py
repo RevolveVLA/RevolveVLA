@@ -130,3 +130,12 @@ def test_frames_need_a_duration():
     with pytest.raises(RecipeError, match="no duration_s"):
         item.frames(30)
     assert item.to_dict(30)["segment"] is None and "frames" not in item.to_dict(30)
+
+
+def test_rollouts_leave_out_passes_made_under_relaxed_rules(root):
+    """A live recorder's `rules` (the evaluator writes them into the result) gave the episode more than the task allows."""
+    first = source(root, "rollouts", run="eval").read().items[0]
+    result = Path(first.result)
+    result.write_text(json.dumps({**json.loads(result.read_text()), "rules": {"budget_s": 90}}))
+    read = source(root, "rollouts", run="eval").read()
+    assert read.skipped["relaxed"] == 1 and first.result not in [i.result for i in read.items] and len(read.items) == 2

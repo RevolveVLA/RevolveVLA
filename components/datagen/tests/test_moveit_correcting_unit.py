@@ -2,12 +2,17 @@
 runs in CI. What the real task experts plan and stream is in test_moveit_correct_unit.py."""
 import json
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from revolve_common import specs
 
 from datagen.plugins.moveit import correct
+from datagen.plugins.moveit.limits import Limits
 from datagen.plugins.moveit.robot_io import Stopped
+
+TASK = specs.resolve(Path(__file__).resolve().parents[3] / "specs", "open_fridge_door", assets=False)
 
 
 class IO:
@@ -59,7 +64,7 @@ class Task:
         self.log.append({"what": what, **kw})
 
     def tcp_in_handle(self):
-        return np.zeros(3)
+        return np.array([0.0, self.drifted, 0.0])                  # [mm]
 
     def reach(self):
         self.io.log.append("reach")
@@ -73,13 +78,17 @@ class Task:
 
     def squeeze(self):
         self.io.log.append("squeeze")
-        self.held = self.grips.pop(0) if self.grips else True
+        self.held, self.drifted, self.one_finger = self.grips.pop(0) if self.grips else True, 0.0, False
 
     def open(self):
         self.io.log.append("pull")
         if self.slips and self.slips.pop(0):
             self.held = False
-        for _ in range(20):
+        for i in range(20):
+            if i == 5:                                              # in the pull, for a few polls
+                self.drifted, self.one_finger = self.drift, self.flicker
+            if i == 7:
+                self.one_finger = False
             self.io.check()
 
 
@@ -88,12 +97,15 @@ class Expert(correct.Correcting, Task):
         return self.held
 
 
-def takeover(grips=(), slips=(), plans=True, from_bar=0.5, **params):
+def takeover(grips=(), slips=(), plans=True, from_bar=0.5, drift=0.0, flicker=False, depth=0.0, **params):
     io = IO()
     s = SimpleNamespace(io=io, planner=SimpleNamespace(planning_s=0.0, limit_s=math.inf), case={"arm_joints": ["a"], "hand_open": 0.04},
                         robot=SimpleNamespace(frames={}, groups={"fingers": ["left", "right"]}))
-    expert = Expert(s, SimpleNamespace(seen=None, watch=lambda: None), **params)
+    touches = SimpleNamespace(seen=None, watch=lambda: setattr(touches, "depth", depth),     # what is touched after the back-off
+                              on_target=lambda: set() if not expert.held else {"left"} if expert.one_finger else {"left", "right"})
+    expert = Expert(s, touches, Limits.of(TASK), **params)
     expert.grips, expert.slips, expert.plans, expert.from_bar, expert.held = list(grips), list(slips), plans, from_bar, False
+    expert.drift, expert.flicker, expert.drifted, expert.one_finger = drift, flicker, 0.0, False
     expert.back = SimpleNamespace(run=lambda mark=None: io.log.append("back_off") or 0.06)
     return expert, io
 
@@ -129,3 +141,13 @@ def test_a_clip_that_folded_and_drove_is_dropped_unless_the_expert_is_told_to_ke
     expert, io = takeover(plans=False, keep_fold_drive=True)
     io.plan_after_drive = True
     assert expert.correct()[1] is None
+
+
+def test_the_correction_is_held_to_the_tasks_own_limits():
+    """Penetration (the handle included), the slip against the expert's own grasp and both fingers on while it pulls: the task's,
+    not the episode's relaxed ones."""
+    assert takeover(drift=12.0, depth=0.009)[0].correct()[1] is None                       # within: slip le 0.013, penetration lt 0.01
+    assert takeover(depth=0.012)[0].correct()[1] == "over the task's limits: penetration 0.012 (lt 0.01)"
+    assert takeover(drift=15.0)[0].correct()[1] == "over the task's limits: slip 0.015 (le 0.013)"
+    notes, dropped = takeover(flicker=True)[0].correct()                                   # too short to halt the pull
+    assert dropped == "over the task's limits: contacts 1 (eq 2)" and not marks(notes, "lost_grip")

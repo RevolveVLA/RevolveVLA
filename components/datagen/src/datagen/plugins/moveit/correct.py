@@ -9,11 +9,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+from revolve_common import specs
 from revolve_common.supervision import Held
 
 from . import resume as R
 from .backoff import BackOff, Touches
 from .experts import SETTLE_S, OpenDrawer, OpenFridgeDoor
+from .limits import Limits
 from .robot_io import EpisodeOver, Stopped
 from .setup import Setup, build as build_setup
 
@@ -27,9 +29,10 @@ HELD_S, LOST_S = 0.3, 0.3   # both fingers on the handle / not, this long [sim s
 class Correcting:
     """Mixin over a task Expert."""
 
-    def __init__(self, s: Setup, touches: Touches, backoff_m: float = BACKOFF_M, planning_s: float = PLANNING_S,
+    def __init__(self, s: Setup, touches: Touches, limits: Limits, backoff_m: float = BACKOFF_M, planning_s: float = PLANNING_S,
                  keep_fold_drive: bool = False):
         super().__init__(s)
+        self.limits = limits
         self.closed, self.touches, self.planning_limit, self.keep_fold_drive = s, touches, planning_s, keep_fold_drive
         self.back = BackOff(self.io, self.planner, touches, s.case, s.robot.frames, backoff_m)
         self.fingers = set(s.robot.groups["fingers"])
@@ -41,9 +44,9 @@ class Correcting:
         self.io.stop = outer
         self.log, self.t0 = [], self.io.client.now()
         self.T_cur, self.T_b, self.skip_link, self.s = self.T_h, None, None, self.closed
-        self.moved, self.regrasped, self.route, self.drove, self.faults = 0.0, False, None, False, set()
+        self.moved, self.regrasped, self.route, self.drove, self.faults, self.over = 0.0, False, None, False, set(), {}
         self.planner.planning_s, self.planner.limit_s = 0.0, self.planning_limit
-        self.touches.seen = None
+        self.touches.seen, self.touches.depth = None, 0.0
         self.io.record_arm(1.0)
         try:
             self.mark("correct", **vars(self.observe()))
@@ -77,7 +80,7 @@ class Correcting:
             self.mark("first_second", max_delta_action=R.max_delta_action(self.io.arm_trace, self.t0))
             self.mark("kept", backoff_m=round(self.moved, 4), regrasped=self.regrasped, route=self.route,
                       planning_s=round(self.planner.planning_s, 2), touched=sorted(self.touches.seen or ()),
-                      dropped=self.dropped())
+                      depth_m=round(self.touches.depth, 4), dropped=self.dropped())
             self.io.end_episode()
         return json.dumps(self.log), self.dropped()
 
@@ -92,7 +95,8 @@ class Correcting:
             return "folded and drove to reach the handle"
         if self.touches.seen:
             return f"touched {', '.join(sorted(self.touches.seen))} after the back-off"
-        return None
+        over = [*self.over.values(), *filter(None, [self.limits.over("penetration", self.touches.depth)])]
+        return f"over the task's limits: {'; '.join(sorted(over))}" if over else None
 
     def release(self) -> None:
         """Hold the measured arm and open the hand (the stream's base twist is zero since the episode began)."""
@@ -129,8 +133,12 @@ class Correcting:
 
     def pull(self, outer) -> bool:
         """The demos' opening motion, halted when the grip is lost -> whether it went through."""
-        lost = Held(LOST_S)
-        self.io.stop = lambda: outer() or lost.update(self.io.client.now(), not self.holding())
+        lost, grasp = Held(LOST_S), self.tcp_in_handle()
+
+        def halt() -> bool:
+            self.hold_to(grasp)
+            return outer() or lost.update(self.io.client.now(), not self.holding())
+        self.io.stop = halt
         try:
             self.open()
             return True
@@ -141,6 +149,13 @@ class Correcting:
             return False
         finally:
             self.io.stop = outer
+
+    def hold_to(self, grasp_mm: np.ndarray) -> None:
+        """The task's limits on a pull, now: the slip since `grasp_mm` (the TCP in the handle's frame) and the fingers on it."""
+        for metric, value in (("slip", float(np.linalg.norm(self.tcp_in_handle() - grasp_mm)) / 1000),
+                              ("contacts", len(self.fingers & self.touches.on_target()))):
+            if why := self.limits.over(metric, value):
+                self.over.setdefault(metric, why)
 
 
 def moved_link(s: Setup, motion: np.ndarray) -> Setup:
@@ -167,4 +182,5 @@ def build(client, instance, task: str, robot: str, repo: Path, **params) -> Corr
     s = build_setup(client, instance, task, robot, repo)
     touches = Touches(s.robot.name, "::".join((s.handle.model, s.handle.name, s.handle.collision)), client.now)
     touches.subscribe(client.node, s.world, describe(repo, s.robot.name)[3])
-    return CORRECTORS[task](s, touches, **params)
+    limits = Limits.of(specs.resolve(repo / "specs", task, robot=robot, assets=False))
+    return CORRECTORS[task](s, touches, limits, **params)

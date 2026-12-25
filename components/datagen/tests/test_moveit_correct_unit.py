@@ -8,18 +8,20 @@ import numpy as np
 import pytest
 
 from datagen.plugins.moveit import backoff as B, correct, geometry as G, resume as R
+from datagen.plugins.moveit.limits import Limits
 from datagen.plugins.moveit.planner import ArmPlanner
-from test_moveit_unit import FakeClient, FakeRobot, fake_robot, needs_assets, plans
+from revolve_common import specs
+from test_moveit_unit import REPO, FakeClient, FakeRobot, fake_robot, needs_assets, plans
 
 HANDLE = "fridge::top_door::top_door_handle"
 DOOR = "fridge::top_door::top_door_door"
 
 
-def contact(a, b, at=(0.0, 0.0, 0.0), t=1.0):
+def contact(a, b, at=(0.0, 0.0, 0.0), t=1.0, depth=0.0):
     named = lambda n: SimpleNamespace(name=n)
     return SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=int(t), nanosec=int(t % 1 * 1e9))),
                            contacts=[SimpleNamespace(collision1=named(a), collision2=named(b),
-                                                     positions=[SimpleNamespace(x=at[0], y=at[1], z=at[2])])])
+                                                     positions=[SimpleNamespace(x=at[0], y=at[1], z=at[2])], depths=[depth])])
 
 
 # ------------------------------------------------------------------ the line and its stream
@@ -51,7 +53,8 @@ def test_touches_leave_out_the_ground_and_the_robot_and_remember_what_was_not_th
     assert [(l, o) for l, o, _ in t.current()] == [("panda_leftfinger", HANDLE)] and t.on_target() == {"panda_leftfinger"}
     assert t.current()[0][2] == pytest.approx([1, 2, 3])
     t.watch()
-    t.on_contacts("panda_leftfinger", contact("mobile_panda::panda_leftfinger::c", HANDLE))
+    t.on_contacts("panda_leftfinger", contact("mobile_panda::panda_leftfinger::c", HANDLE, depth=0.004))
+    assert t.depth == 0.004                                                   # the handle's counts too
     t.on_contacts("panda_link7", contact(DOOR, "mobile_panda::panda_link7::c"))
     assert t.seen == {DOOR}
     now[0] = 1.2                                                              # nothing reported since: no longer touching
@@ -152,7 +155,7 @@ def takeover(**setting):
     f = Robot(plain.pose, np.zeros(3))
     f.case, f.folded, f.shoulder, f.hand = plain.case, plain.folded, plain.shoulder, 0.0
     S.io = S.planner = f
-    e = correct.CorrectFridgeDoor(S, f.sensors)
+    e = correct.CorrectFridgeDoor(S, f.sensors, Limits.of(specs.resolve(REPO / "specs", "open_fridge_door", assets=False)))
     f.T_grasp = e.grasp_at(e.T_h)
     f.tcp = np.append(G.back_off(f.T_grasp, 0.03)[:3, 3], 1.0)
     for key, value in setting.items():

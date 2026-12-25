@@ -49,6 +49,7 @@ class Touches:
         self.robot, self.allowed, self.now = robot, allowed, now
         self.latest = {}            # (link, other collision) -> (time, contact point in the world)
         self.seen = None            # the other collisions touched since `watch()`
+        self.depth = 0.0            # the deepest penetration since `watch()` [m], the allowed collision included
 
     def subscribe(self, node, world: str, links) -> None:
         from ros_gz_interfaces.msg import Contacts
@@ -59,6 +60,8 @@ class Touches:
     def on_contacts(self, link: str, msg) -> None:
         at = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9     # not the arrival: queued messages arrive late
         for c in msg.contacts:
+            if self.seen is not None:
+                self.depth = max(self.depth, max(c.depths, default=0.0))
             a, b = c.collision1.name, c.collision2.name
             other = b if a.split("::")[0] == self.robot else a
             if other.split("::")[0] in (self.robot, "ground_plane"):
@@ -78,7 +81,7 @@ class Touches:
         return {link for link, other, _ in self.current() if other == self.allowed}
 
     def watch(self) -> None:
-        self.seen = set()
+        self.seen, self.depth = set(), 0.0
 
 
 class BackOff:

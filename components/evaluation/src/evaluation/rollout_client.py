@@ -33,7 +33,9 @@ class Live:
     """What wraps the policy of one episode (a live recorder's driver, see recovery.live_client); this default wraps nothing.
     `halt()` is polled before every action (True: the policy stops acting), `series` may alter the actions to play,
     `driver(drive)` is called once the sim is ready and reset, before the episode starts, and returns the drive that runs it,
-    `finish(episode)` gets what `episode.json` holds."""
+    `finish(episode)` gets what `episode.json` holds. `stretch`: how many times the usual wall-clock limits the episode may
+    take (a recorder that allows it more time)."""
+    stretch = 1.0
 
     def halt(self) -> bool:
         return False
@@ -127,7 +129,7 @@ def episode(client, rollout_dir, reset: bool, ready_s: float, drive, prepare=Non
     resets = client.resets()
     n = client.start_episode()
     extra = drive(n)
-    client.wait_result(n)
+    client.wait_result(n, RESULT_TIMEOUT_S * live.stretch)
     ep = {"episode": n, "resets": resets, **extra, **({"reset": report} if report else {}), "result": client.wait_files(n)}
     Path(rollout_dir).mkdir(parents=True, exist_ok=True)
     (Path(rollout_dir) / "episode.json").write_text(json.dumps(ep, indent=1))
@@ -139,7 +141,9 @@ def play(client, rollout_dir, series: ActionSeries, publish, reset: bool, ready_
          target: ResetTarget | None = None, live: Live = NO_LIVE) -> dict:
     """The oracle: stream the series' actions."""
     series = live.series(series)
-    return episode(client, rollout_dir, reset, ready_s, lambda n: {"steps": stream(client, n, series, publish, halt=live.halt)},
+    limit = (RESULT_TIMEOUT_S + 60.0) * live.stretch
+    return episode(client, rollout_dir, reset, ready_s,
+                   lambda n: {"steps": stream(client, n, series, publish, timeout_s=limit, halt=live.halt)},
                    getattr(publish, "wait_matched", None), target, live)
 
 

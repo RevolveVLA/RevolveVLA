@@ -86,9 +86,11 @@ class Touches:
 
 class BackOff:
     """The hand `distance` m back along its own approach axis (the TCP's +z); while something (the target too: a finger can
-    hook it) is still touched, `distance` m away from that, at most TRIES moves."""
+    hook it) is still touched, `distance` m away from that; free, but with less than `enough` m of the retreat made (getting away
+    can undo some of it), the rest of the retreat. At most TRIES moves."""
 
-    def __init__(self, io, planner, touches: Touches, case: dict, frames: dict, distance: float):
+    def __init__(self, io, planner, touches: Touches, case: dict, frames: dict, distance: float, enough: float = 0.0):
+        self.enough = enough
         self.io, self.planner, self.touches, self.case, self.frames, self.distance = io, planner, touches, case, frames, distance
 
     def tcp(self) -> np.ndarray:
@@ -118,16 +120,20 @@ class BackOff:
             if retreat is None:
                 retreat = -self.io.base()[0][:3, :3] @ T[:3, 2]
             touching = self.touches.current()
-            if attempt and not touching:
-                break
-            direction = self.away(touching, -T[:3, 2]) if attempt else -T[:3, 2]
-            qs = line(self.planner.joints_at, q, T, direction, self.distance)
+            direction, distance = -T[:3, 2], self.distance
+            if attempt and touching:
+                direction = self.away(touching, direction)
+            elif attempt:
+                if moved() >= self.enough:
+                    break
+                direction, distance = self.io.base()[0][:3, :3].T @ retreat, self.distance - moved()
+            qs = line(self.planner.joints_at, q, T, direction, distance)
             if len(qs) > 1:
                 self.io.play("arm", path(qs).starting_from(self.io.current("arm")))
             self.io.wait(0.3)
             mark("back_off", touching=sorted({c[1] for c in touching}), points=len(qs) - 1,
                  moved_m=round(moved(), 4),
                  still_touching=sorted({c[1] for c in self.touches.current()}))
-            if not self.touches.current():
+            if not self.touches.current() and moved() >= self.enough:
                 break
         return moved()

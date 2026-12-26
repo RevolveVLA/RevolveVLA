@@ -223,3 +223,26 @@ def test_the_back_off_is_measured_along_the_retreat():
     moves[:] = [np.array([-0.06, 0.0, 0.0])]                            # the second move's (the first has no IK)
     back = B.BackOff(io, planner, touches, {"arm_joints": ["a"]}, {"tcp": "tcp", "base": "base"}, 0.06)
     assert back.run() == 0.0 and at[0] == -0.06
+
+
+def test_a_hand_that_got_free_sideways_finishes_the_retreat():
+    """Getting away from a contact at 105 deg to the retreat undoes part of it (0.06 -> 0.044 m): not enough, so it goes on."""
+    at, plays = np.array([0.0, 0.0, 0.0, 1.0]), []
+    away = np.array([math.sin(math.radians(105)), 0.0, -math.cos(math.radians(105))])
+
+    def play(channel, path):
+        at[:3] = path.at(path.duration)
+        plays.append(at[:3].copy())
+
+    def pose(q):
+        T = np.eye(4)                                                   # the "joints" are the TCP; the approach is +z
+        T[:3, 3] = q
+        return T
+    io = SimpleNamespace(joints=lambda: dict(zip("xyz", at)), base=lambda: (np.eye(4), None), current=lambda c: at[:3].copy(), play=play,
+                         wait=lambda s: None, point=lambda frame, base: at.copy())
+    planner = SimpleNamespace(tcp_pose=pose, joints_at=lambda seed, T: T[:3, 3].copy())
+    touches = SimpleNamespace(current=lambda: [("link", "door", at[:3] - 0.05 * away)] if len(plays) < 2 else [])
+    back = lambda **kw: B.BackOff(io, planner, touches, {"arm_joints": list("xyz")}, {"tcp": "t", "base": "b"}, 0.06, **kw).run()
+    assert abs(back() - 0.0445) < 1e-3 and len(plays) == 2
+    at[:3], plays[:] = 0.0, []
+    assert abs(back(enough=correct.MIN_BACKOFF_M) - 0.06) < 1e-3 and len(plays) == 3

@@ -36,7 +36,7 @@ class Correcting:
         super().__init__(s)
         self.limits = limits
         self.closed, self.touches, self.planning_limit, self.keep_fold_drive = s, touches, planning_s, keep_fold_drive
-        self.back = BackOff(self.io, self.planner, touches, s.case, s.robot.frames, backoff_m)
+        self.back = BackOff(self.io, self.planner, touches, s.case, s.robot.frames, backoff_m, MIN_BACKOFF_M)
         self.fingers = set(s.robot.groups["fingers"])
 
     def correct(self, stop=None) -> tuple[str, str | None]:

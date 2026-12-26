@@ -96,8 +96,8 @@ class Task:
         for i in range(20):
             if i == 5:                                              # in the pull, for a few polls
                 self.drifted, self.one_finger = self.drift, self.flicker
-            if i == 7:
-                self.one_finger = False
+            if i == 5 + self.polls:
+                self.drifted, self.one_finger = self.drift if self.polls > 1 else 0.0, False
             self.io.check()
 
 
@@ -109,7 +109,7 @@ class Expert(correct.Correcting, Task):
         return self.held
 
 
-def takeover(grips=(), slips=(), plans=True, from_bar=0.5, off=0.1, dropouts=0, drift=0.0, flicker=False, depth=0.0, **params):
+def takeover(grips=(), slips=(), plans=True, from_bar=0.5, off=0.1, dropouts=0, drift=0.0, flicker=False, polls=2, depth=0.0, **params):
     io = IO()
     s = SimpleNamespace(io=io, planner=SimpleNamespace(planning_s=0.0, limit_s=math.inf), case={"arm_joints": ["a"], "hand_open": 0.04},
                         robot=SimpleNamespace(frames={}, groups={"fingers": ["left", "right"]}))
@@ -118,7 +118,7 @@ def takeover(grips=(), slips=(), plans=True, from_bar=0.5, off=0.1, dropouts=0, 
     expert = Expert(s, touches, Limits.of(TASK), **params)
     expert.grips, expert.slips, expert.plans, expert.from_bar, expert.held = list(grips), list(slips), plans, from_bar, False
     expert.drift, expert.flicker, expert.drifted, expert.one_finger = drift, flicker, 0.0, False
-    expert.off, expert.dropouts = off, dropouts
+    expert.off, expert.dropouts, expert.polls = off, dropouts, polls
     expert.back = SimpleNamespace(run=lambda mark=None: io.log.append("back_off") or 0.06)
     return expert, io
 
@@ -164,6 +164,22 @@ def test_the_correction_is_held_to_the_tasks_own_limits():
     assert takeover(drift=15.0)[0].correct()[1] == "over the task's limits: slip 0.015 (le 0.013)"
     notes, dropped = takeover(flicker=True)[0].correct()                                   # too short to halt the pull
     assert dropped == "over the task's limits: contacts 1 (eq 2)" and not marks(notes, "lost_grip")
+
+
+def test_one_poll_over_a_limit_of_the_pull_is_no_violation():
+    assert takeover(drift=15.0, polls=1)[0].correct()[1] is None
+    assert takeover(flicker=True, polls=1)[0].correct()[1] is None
+
+
+def test_a_reach_that_stopped_short_at_the_bar_is_no_clean_correction():
+    expert, io = takeover(plans=False, off=0.05, from_bar=0.02)
+    reach = expert.reach
+    def second_goes_through():
+        expert.plans = "reach" in io.log
+        reach()
+    expert.reach = second_goes_through
+    notes, dropped = expert.correct()
+    assert marks(notes, "kept")[0]["route"] == "from_here" and dropped == "the expert stopped short at the handle"
 
 
 def test_a_failed_centring_with_the_hand_on_the_bar_is_a_reach():

@@ -24,6 +24,7 @@ MIN_BACKOFF_M = 0.05        # less than this is no back-off: the clip is dropped
 PLANNING_S = 30.0           # wall time one takeover may spend planning
 REGRASPS = 2                # tries after a first grasp that came up empty or was lost in the pull
 HELD_S, LOST_S = 0.3, 0.3   # both fingers on the handle / not, this long [sim s]
+OVER_S = 0.05               # a limit of the pull broken for less is the offset between two readings, not the hand [sim s]
 AT_BAR_M = 0.02             # the TCP this close to its grasp pose is on the bar (the pre-grasp is 0.10 back from it)
 
 
@@ -47,6 +48,7 @@ class Correcting:
         self.log, self.t0 = [], self.io.client.now()
         self.T_cur, self.T_b, self.skip_link, self.s = self.T_h, None, None, self.closed
         self.moved, self.regrasped, self.route, self.drove, self.faults, self.over = 0.0, False, None, False, set(), {}
+        self.breaking = {m: Held(OVER_S) for m in ("slip", "contacts")}
         self.planner.planning_s, self.planner.limit_s = 0.0, self.planning_limit
         self.touches.seen, self.touches.depth = None, 0.0
         self.io.record_arm(1.0)
@@ -114,15 +116,15 @@ class Correcting:
         self.T_cur = self.handle_now() if ajar else self.T_h
         self.s = moved_link(self.closed, self.T_cur @ np.linalg.inv(self.T_h)) if ajar else self.closed
         self.T_b = self.io.base()[0]
-        now = self.io.joints()
+        now, self.route = self.io.joints(), None
         for seed in ([now[j] for j in self.s.case["arm_joints"]], type(self).SEED):
-            self.clear_bar()
+            self.clear_bar(again=self.route is not None)
             self.SEED, self.route = seed, "from_here"
             self.reach()
             if self.reached:
                 break
         else:
-            self.clear_bar()
+            self.clear_bar(again=True)
             self.route, self.drove = "fold_drive", True
             self.fold_arm()
             self.drive()
@@ -130,9 +132,11 @@ class Correcting:
         self.mark("route", route=self.route, ajar=ajar, ok=self.reached)
         return self.reached
 
-    def clear_bar(self) -> None:
-        """Never plan or fold from the bar: a try that stopped there backs off again first."""
+    def clear_bar(self, again: bool) -> None:
+        """Never plan or fold from the bar: a try that stopped there backs off again first (`again`: a reach went before)."""
         if self.observe().tcp_to_handle < R.GRASPED_M:
+            if again:
+                self.faults.add("stopped short at the handle")
             self.release()
             self.back.run(self.mark)
 
@@ -177,10 +181,13 @@ class Correcting:
             self.io.stop = outer
 
     def hold_to(self, grasp_mm: np.ndarray) -> None:
-        """The task's limits on a pull, now: the slip since `grasp_mm` (the TCP in the handle's frame) and the fingers on it."""
+        """The task's limits on a pull, now: the slip since `grasp_mm` (the TCP in the handle's frame) and the fingers on it;
+        broken for OVER_S, as one poll compares readings of different moments."""
+        now = self.io.client.now()
         for metric, value in (("slip", float(np.linalg.norm(self.tcp_in_handle() - grasp_mm)) / 1000),
                               ("contacts", len(self.fingers & self.touches.on_target()))):
-            if why := self.limits.over(metric, value):
+            why = self.limits.over(metric, value)
+            if self.breaking[metric].update(now, why is not None):
                 self.over.setdefault(metric, why)
 
 

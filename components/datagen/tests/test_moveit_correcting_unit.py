@@ -42,7 +42,7 @@ class IO:
         self.log.append("open_hand")
         return 0
 
-    def wait(self, sim_s):
+    def wait(self, sim_s, wall_s=None):
         self.check()
 
     def check(self):
@@ -166,9 +166,9 @@ def test_the_correction_is_held_to_the_tasks_own_limits():
     assert dropped == "over the task's limits: contacts 1 (eq 2)" and not marks(notes, "lost_grip")
 
 
-def test_one_poll_over_a_limit_of_the_pull_is_no_violation():
+def test_one_poll_over_the_slip_limit_is_no_violation_but_a_lost_finger_is():
     assert takeover(drift=15.0, polls=1)[0].correct()[1] is None
-    assert takeover(flicker=True, polls=1)[0].correct()[1] is None
+    assert takeover(flicker=True, polls=1)[0].correct()[1] == "over the task's limits: contacts 1 (eq 2)"
 
 
 def test_a_reach_that_stopped_short_at_the_bar_is_no_clean_correction():
@@ -216,7 +216,7 @@ def test_the_back_off_is_measured_along_the_retreat():
     def play(channel, path):
         at[:3] += moves.pop()
     io = SimpleNamespace(joints=lambda: {"a": 0.0}, base=lambda: (np.eye(4), None), current=lambda c: np.zeros(1), play=play,
-                         wait=lambda s: None, point=lambda frame, base: at if frame == "tcp" else at - [0.05, 0, 0, 0])
+                         wait=lambda s, wall_s=None: None, point=lambda frame, base: at if frame == "tcp" else at - [0.05, 0, 0, 0])
     planner = SimpleNamespace(tcp_pose=lambda q: np.eye(4),             # the approach is +z, the retreat -z
                               joints_at=lambda seed, T: None if T[2, 3] < 0 else seed + 0.001)
     touches = SimpleNamespace(current=lambda: [("link", "wall", np.zeros(3))] if moves else [])
@@ -239,7 +239,7 @@ def test_a_hand_that_got_free_sideways_finishes_the_retreat():
         T[:3, 3] = q
         return T
     io = SimpleNamespace(joints=lambda: dict(zip("xyz", at)), base=lambda: (np.eye(4), None), current=lambda c: at[:3].copy(), play=play,
-                         wait=lambda s: None, point=lambda frame, base: at.copy())
+                         wait=lambda s, wall_s=None: None, point=lambda frame, base: at.copy())
     planner = SimpleNamespace(tcp_pose=pose, joints_at=lambda seed, T: T[:3, 3].copy())
     touches = SimpleNamespace(current=lambda: [("link", "door", at[:3] - 0.05 * away)] if len(plays) < 2 else [])
     back = lambda **kw: B.BackOff(io, planner, touches, {"arm_joints": list("xyz")}, {"tcp": "t", "base": "b"}, 0.06, **kw).run()
@@ -248,14 +248,18 @@ def test_a_hand_that_got_free_sideways_finishes_the_retreat():
     assert abs(back(enough=correct.MIN_BACKOFF_M) - 0.06) < 1e-3 and len(plays) == 3
 
 
-def test_the_back_off_is_measured_from_where_the_hand_is_held_not_from_a_swing():
-    """An arm that hit something swings by 1 cm and more: a start read at one end of it made 0.06 m look like 0.044."""
-    t, moved = [B.SWING_S / 4], [0.0]                                    # the swing's far end on the retreat's side
-    swing = lambda: 0.0 if moved[0] else 0.016 * math.sin(2 * math.pi * t[0] / B.SWING_S)
-    hand = lambda: np.array([0.0, 0.0, -moved[0] - swing(), 1.0])
-    io = SimpleNamespace(joints=lambda: {"a": 0.0}, base=lambda: (np.eye(4), None), current=lambda c: np.zeros(1),
-                         play=lambda channel, path: moved.__setitem__(0, 0.06), wait=lambda s: t.__setitem__(0, t[0] + s),
-                         point=lambda frame, base: hand())
-    planner = SimpleNamespace(tcp_pose=lambda q: np.eye(4), joints_at=lambda seed, T: seed + 0.001)
-    back = B.BackOff(io, planner, SimpleNamespace(current=lambda: []), {"arm_joints": ["a"]}, {"tcp": "tcp", "base": "base"}, 0.06)
-    assert abs(back.run() - 0.06) < 0.002
+def test_the_back_off_is_measured_between_where_the_hand_is_held_not_from_swing_to_swing():
+    """An arm that hit something swings by 1 cm and more, before and after the move: read at the ends of it, 0.06 m looked like
+    0.044, and 0.04 m can look like enough."""
+    def run(real, start, end):                                          # start, end: the swing's phase there, in periods
+        t, moved = [start * B.SWING_S], [0.0]
+
+        def play(channel, path):
+            moved[0], t[0] = real, end * B.SWING_S
+        hand = lambda: np.array([0.0, 0.0, -moved[0] - 0.016 * math.sin(2 * math.pi * t[0] / B.SWING_S), 1.0])
+        io = SimpleNamespace(joints=lambda: {"a": 0.0}, base=lambda: (np.eye(4), None), current=lambda c: np.zeros(1), play=play,
+                             wait=lambda s, wall_s=None: t.__setitem__(0, t[0] + s), point=lambda frame, base: hand())
+        planner = SimpleNamespace(tcp_pose=lambda q: np.eye(4), joints_at=lambda seed, T: seed + 0.001)
+        return B.BackOff(io, planner, SimpleNamespace(current=lambda: []), {"arm_joints": ["a"]}, {"tcp": "tcp", "base": "base"}, 0.06).run()
+    assert abs(run(0.06, start=0.25, end=0.0) - 0.06) < 0.002
+    assert abs(run(0.04, start=0.0, end=0.25) - 0.04) < 0.002 < correct.MIN_BACKOFF_M - 0.04

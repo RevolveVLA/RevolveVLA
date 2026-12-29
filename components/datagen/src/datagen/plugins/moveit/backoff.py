@@ -102,7 +102,7 @@ class BackOff:
         """Where the hand is held: the TCP averaged over SWING_S, not one moment of a swing."""
         seen = [self.tcp()]
         for _ in range(round(SWING_S / 0.02)):
-            self.io.wait(0.02)
+            self.io.wait(0.02, wall_s=5)                # a stopped clock is not waited for
             seen.append(self.tcp())
         return np.mean(seen, axis=0)
 
@@ -120,8 +120,7 @@ class BackOff:
 
     def run(self, mark=lambda what, **kw: None) -> float:
         """-> how far the TCP got back from where it was, along the retreat (the approach axis it had) [m]."""
-        start, retreat = self.held_at(), None
-        moved = lambda: float((self.tcp() - start) @ retreat)
+        start, retreat, moved = self.held_at(), None, 0.0
         for attempt in range(TRIES):
             joints = self.io.joints()
             q = [joints[j] for j in self.case["arm_joints"]]
@@ -133,16 +132,16 @@ class BackOff:
             if attempt and touching:
                 direction = self.away(touching, direction)
             elif attempt:
-                if moved() >= self.enough:
+                if moved >= self.enough:
                     break
-                direction, distance = self.io.base()[0][:3, :3].T @ retreat, self.distance - moved()
+                direction, distance = self.io.base()[0][:3, :3].T @ retreat, self.distance - moved
             qs = line(self.planner.joints_at, q, T, direction, distance)
             if len(qs) > 1:
                 self.io.play("arm", path(qs).starting_from(self.io.current("arm")))
-            self.io.wait(0.3)
+            moved = float((self.held_at() - start) @ retreat)       # it may still swing
             mark("back_off", touching=sorted({c[1] for c in touching}), points=len(qs) - 1,
-                 moved_m=round(moved(), 4),
+                 moved_m=round(moved, 4),
                  still_touching=sorted({c[1] for c in self.touches.current()}))
-            if not self.touches.current() and moved() >= self.enough:
+            if not self.touches.current() and moved >= self.enough:
                 break
-        return round(moved(), 4) + 0.0          # never -0.0
+        return round(moved, 4) + 0.0          # never -0.0

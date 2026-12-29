@@ -24,7 +24,7 @@ MIN_BACKOFF_M = 0.05        # less than this is no back-off: the clip is dropped
 PLANNING_S = 30.0           # wall time one takeover may spend planning
 REGRASPS = 2                # tries after a first grasp that came up empty or was lost in the pull
 HELD_S, LOST_S = 0.3, 0.3   # both fingers on the handle / not, this long [sim s]
-OVER_S = 0.05               # a limit of the pull broken for less is the offset between two readings, not the hand [sim s]
+OVER_S = 0.05               # a slip over its limit for less is the offset between two readings, not the hand [sim s]
 AT_BAR_M = 0.02             # the TCP this close to its grasp pose is on the bar (the pre-grasp is 0.10 back from it)
 
 
@@ -48,7 +48,7 @@ class Correcting:
         self.log, self.t0 = [], self.io.client.now()
         self.T_cur, self.T_b, self.skip_link, self.s = self.T_h, None, None, self.closed
         self.moved, self.regrasped, self.route, self.drove, self.faults, self.over = 0.0, False, None, False, set(), {}
-        self.breaking = {m: Held(OVER_S) for m in ("slip", "contacts")}
+        self.breaking = {"slip": Held(OVER_S), "contacts": Held()}
         self.planner.planning_s, self.planner.limit_s = 0.0, self.planning_limit
         self.touches.seen, self.touches.depth = None, 0.0
         self.io.record_arm(1.0)
@@ -182,7 +182,7 @@ class Correcting:
 
     def hold_to(self, grasp_mm: np.ndarray) -> None:
         """The task's limits on a pull, now: the slip since `grasp_mm` (the TCP in the handle's frame) and the fingers on it;
-        broken for OVER_S, as one poll compares readings of different moments."""
+        the slip for OVER_S, as one poll compares readings of different moments (a contact already counts for Touches.WINDOW_S)."""
         now = self.io.client.now()
         for metric, value in (("slip", float(np.linalg.norm(self.tcp_in_handle() - grasp_mm)) / 1000),
                               ("contacts", len(self.fingers & self.touches.on_target()))):

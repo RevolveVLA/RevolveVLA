@@ -96,7 +96,7 @@ def takeovers(spec, out, rates):
             J.write_json(scene / "episode_0.json", dict(passed=True, duration_s=10.0))
             episodes.append(dict(episode=0, passed=True, result=str(scene.relative_to(out) / "episode_0.json"),
                                  bag=str(scene.relative_to(out) / "episode_0_bag"),
-                                 recovery=dict(kind="dagger", phase=phase, from_rollout=dict(
+                                 recovery=dict(kind="dagger", phase=phase, segment=[2.0, 8.0], from_rollout=dict(
                                      scene=str((scene / "scene.yaml").relative_to(REPO)), set="scenes"))))
     J.write_json(out / "manifest.json", dict(episodes=episodes))
 

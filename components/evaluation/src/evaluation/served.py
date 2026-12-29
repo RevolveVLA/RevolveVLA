@@ -149,5 +149,5 @@ def play_served(client, rollout_dir, serve: dict, reset: bool, ready_s: float, t
 
     return episode(client, rollout_dir, reset, ready_s,
                    lambda n: summary(run_chunks(client, n, observer, policy, serve["prompt"], int(serve["actions_per_chunk"]),
-                                                streamer, halt=live.halt)),
+                                                streamer, halt=live.halt, timeout_s=(RESULT_TIMEOUT_S + 60.0) * live.stretch)),
                    prepare, target, live)

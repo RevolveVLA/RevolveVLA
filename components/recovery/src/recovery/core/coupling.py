@@ -81,6 +81,9 @@ class Coupled(Follow):
             lines.append(f"- {s.live.plugin}: the policy alone passed {v['policy_only_success']} of {v['episodes']} episodes in the "
                          f"live sets; {v['takeovers']} taken over ({', '.join(f'{k} {n}' for k, n in sorted(v['reasons'].items())) or 'none'})"
                          f", {v['recovered']} of them passed with the expert (the verdicts above include them).")
+            if under := v.get("relaxed"):
+                lines.append(f"- {under['episodes']} of them ran under the recorder's relaxed rules ({under['policy_only_success']} "
+                             f"of the policy's passes): not strict passes.")
         if s.phases:
             jobs = self.pipeline.state.data.get("jobs", {})
             lines.append(f"- phase-wise: {len(self.pipeline.state.data.get('selection', []))} jobs selected, "

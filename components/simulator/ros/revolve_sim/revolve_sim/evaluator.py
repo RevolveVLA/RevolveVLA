@@ -34,6 +34,9 @@ A world reset (/simulator/reset, revolve_sim/reset.py: sim time jumps back) re-a
 reason `reset`, every input is dropped for SETTLE_S, then it is ready again once its inputs are live (~/start).
 ~/state `resets` counts the resets it has seen.
 /task/prompt (std_msgs/String, transient local): task.yaml's prompt, published once at start (in every episode bag).
+The parameter `rules` (JSON, revolve_common.episode_rules; default '') gives the next episode, and only it, other `budget_s`,
+phase `timeout_s` or `for_s` of `while` / sanity checks (a live recorder's supervised episodes): the episode takes them when it
+starts and the parameter is empty again (also after a reset); its result then holds them as `rules`. Without it: task.yaml's.
 
   ros2 run revolve_sim evaluator --ros-args -p task:=<t> -p scene:=<s> -p robot:=<r> [-p run_dir:=DIR]
 """
@@ -53,11 +56,12 @@ import numpy as np
 import rclpy
 import yaml
 from geometry_msgs.msg import TwistStamped
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from revolve_common import specs
+from revolve_common import episode_rules, specs
 from revolve_common.sim_session import BAG_FAULT, FILES_TIMEOUT_S, SIM_FAULT_REPLY, START_TIMEOUT_S
 from ros_gz_interfaces.msg import Contacts
 from sensor_msgs.msg import JointState
@@ -134,6 +138,9 @@ class Evaluator(Node):
         self.conditions = [(k, c) for ph in self.res.task.phases for k, c in Episode.phase_keys(ph)] + \
             [(f'sanity.{k}', c) for k, c in self.res.sanity.items()]
 
+        self.declare_parameter('rules', '')                     # the next episode's (module docstring)
+        self.add_on_set_parameters_callback(self.on_parameters)
+        self.rules = None                                       # the running episode's
         self.lock = threading.Lock()
         self.base = deque(maxlen=HISTORY)   # [(stamp, world <- robot root link)]
         self.scene_poses = {}               # model -> deque [(stamp, {None: world <- model, link: model <- link})]
@@ -186,6 +193,28 @@ class Evaluator(Node):
         self.get_logger().info(f'task {self.res.task.name} on {self.world} with {self.robot}: '
                                f'{len(self.conditions)} conditions, {len(contact_links)} contact sensors, '
                                f'run dir {self.run_dir}')
+
+    # ------------------------------------------------------------ the next episode's rules
+    def under(self, text):
+        """(task, sanity, rules as given) of an episode under the `rules` parameter `text` ('': task.yaml's, None).
+        SpecError / ValueError for rules that do not fit the task."""
+        if not text:
+            return self.res.task, self.res.sanity, None
+        raw = json.loads(text)
+        return (*episode_rules.apply(episode_rules.parse(raw), self.res.task, self.res.sanity), raw)
+
+    def on_parameters(self, parameters):
+        for p in parameters:
+            if p.name == 'rules':
+                try:
+                    self.under(p.value)
+                except ValueError as e:                        # SpecError, bad JSON
+                    return SetParametersResult(successful=False, reason=str(e))
+        return SetParametersResult(successful=True)
+
+    def drop_rules(self):
+        if self.get_parameter('rules').value:
+            self.set_parameters([rclpy.parameter.Parameter('rules', value='')])
 
     # ------------------------------------------------------------ inputs
     def on_robot_pose(self, msg):
@@ -297,6 +326,7 @@ class Evaluator(Node):
         self.last_t = t
         if self.settle_until is None:
             return False
+        self.drop_rules()
         self.base.clear()
         self.scene_poses.clear()
         self.joints.clear()
@@ -352,7 +382,9 @@ class Evaluator(Node):
             return
         asked, t = t, self.get_clock().now().nanoseconds * 1e-9
         self.metrics.reset_phase()
-        self.episode = Episode(self.res.task, self.res.sanity, t)
+        task, sanity, self.rules = self.under(self.get_parameter('rules').value)
+        self.drop_rules()
+        self.episode = Episode(task, sanity, t)
         self.t_start, self.ticks, self.tick_wall = t, 0, []
         with self.lock:
             self.counted_from = (self.bad_commands, len(self.gz_lines))
@@ -418,7 +450,8 @@ class Evaluator(Node):
                                    if not any(x.startswith(GROUND + '::') for x in (a, b))}),
                'gz_log': self.gz_log_copy(n),
                'result_file': str(self.run_dir / f'episode_{n}.json'),
-               'bag': self.bag_path, 'bag_error': None}
+               'bag': self.bag_path, 'bag_error': None,
+               **({'rules': self.rules} if self.rules else {})}
         self.result_pub.publish(String(data=json.dumps(out)))
         if self.bag_path:
             time.sleep(BAG_RESULT_S)        # the recorder gets the result before it stops

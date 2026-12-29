@@ -7,7 +7,8 @@
 
 A converted episode's frames, two checks:
 1. against the evaluator: abs(frames - floor(duration_s x fps)) <= FRAME_TOLERANCE;
-2. exact, against the bag: frames == the porter's ticks over the bag's span minus its warmup ticks (ticks.py)."""
+2. exact, against the bag: frames == the porter's ticks over the bag's span minus its warmup ticks (ticks.py).
+For a clip, duration_s is its segment's length and the ticks are those in the segment."""
 from __future__ import annotations
 
 import math
@@ -46,7 +47,8 @@ def features_of(info: dict) -> dict:
 def convert_episode(name: str, frames: int, duration_s: float, ticks, fps: int) -> tuple[list[str], list[str]]:
     """One converted episode's frames -> (problems, warnings). ticks: its bag's ticks.Ticks. Problems: frames off
     floor(duration_s x fps) by more than FRAME_TOLERANCE, or not the bag's ticks minus warmup. A late action stream
-    (frames zero-filled at the start) is a warning, a problem when ACTION_LATE_FAILS."""
+    (frames zero-filled at the start) is a warning, a problem when ACTION_LATE_FAILS and always for a clip, whose first
+    frame must hold the command in force."""
     out = []
     off = frame_offset(frames, duration_s, fps)
     if abs(off) > FRAME_TOLERANCE:
@@ -56,7 +58,7 @@ def convert_episode(name: str, frames: int, duration_s: float, ticks, fps: int) 
         out.append(f"frames: {name}: {frames} frames, the bag's ticks minus warmup are {ticks.frames}")
     late = [f"frames: {name}: action {topic} starts {n} frames after the first frame (zero-filled until then)"
             for topic, n in ticks.action_late.items() if n > 0]
-    return (out + late, []) if ACTION_LATE_FAILS else (out, late)
+    return (out + late, []) if ACTION_LATE_FAILS or ticks.whole is not None else (out, late)
 
 
 def merge_episode(name: str, frames: int, expected: int) -> list[str]:

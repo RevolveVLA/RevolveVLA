@@ -187,6 +187,39 @@ def test_frozen_holds_the_first_action_and_noisy_expert_is_seeded_noise_on_every
     assert (a.positions["arm"] - series().positions["arm"]).std() == pytest.approx(0.1, rel=0.2) and a.base.shape == (90, 3)
 
 
+def test_fumble_replays_until_at_s_then_stops_closes_the_hand_and_carries_on_from_there():
+    from recovery.plugins.policies import fumble
+    src = ActionSeries({"arm": ["j1", "j2"], "hand": ["finger_joint1"]},
+                       {"arm": series().positions["arm"], "hand": np.full((90, 1), 0.04)}, series().base)
+    src.positions["hand"][80:] = -0.04                  # the oracle closes its hand at tick 80
+    s = fumble.perturb(src, {"at_s": 1.0})
+    arm, hand = s.positions["arm"][:, 0], s.positions["hand"][:, 0]
+    assert (arm[:31] == np.arange(31)).all() and (np.diff(arm[30:46]) > 0).all() and (np.diff(arm[30:46], 2) < 0).all()   # decelerates
+    assert (arm[45:81] == 37.5).all() and (s.base[:31] == 0.3).all() and not s.base[45:80].any() and s.ticks == 90      # half the distance
+    assert hand[:46] == pytest.approx(0.04) and (np.diff(hand[45:61]) < 0).all() and hand[60:] == pytest.approx(-0.04)
+    assert arm[80:] == pytest.approx(np.arange(80, 90) - 42.5) and (s.base[80:] == 0.3).all()                         # carries on, shifted
+    held = fumble.perturb(type(src)(src.joints, {**src.positions, "hand": np.full((90, 1), 0.04)}, src.base), {"at_s": 1.0})
+    assert (held.positions["arm"][45:, 0] == 37.5).all() and not held.base[45:].any()                                 # an oracle that never closes
+    assert EVAL.create("policy", "fumble", None, {"at_s": 9}).perturbation(item()) == {"name": "fumble", "at_s": 9.0}
+    with pytest.raises(Exception, match="at_s must be > 0"):
+        EVAL.create("policy", "fumble", None, {})
+
+
+def test_loose_grip_replays_with_the_hand_never_closed_past_squeeze_m():
+    from recovery.plugins.policies import loose_grip
+    src = ActionSeries({"arm": ["j1", "j2"], "hand": ["finger_joint1"]},
+                       {"arm": series().positions["arm"], "hand": np.linspace(0.04, -0.04, 90)[:, None]}, series().base)
+    s = loose_grip.perturb(src, {"squeeze_m": 0.003})
+    assert (s.positions["arm"] == src.positions["arm"]).all() and (s.base == src.base).all()
+    assert (s.positions["hand"] == np.maximum(src.positions["hand"], 0.003)).all() and s.positions["hand"].min() == 0.003
+    late = loose_grip.perturb(src, {"squeeze_m": 0.003, "from_s": 2.0}).positions["hand"]
+    assert (late[:60] == src.positions["hand"][:60]).all() and late[:60].min() < 0.003 and late[60:].min() == 0.003       # from 2 s on
+    assert EVAL.create("policy", "loose_grip", None, {"squeeze_m": 0.003}).perturbation(item()) == {"name": "loose_grip", "squeeze_m": 0.003,
+                                                                                                    "from_s": 0.0}
+    with pytest.raises(Exception, match="squeeze_m is required"):
+        EVAL.create("policy", "loose_grip", None, {})
+
+
 # ------------------------------------------------------------------ the client's side
 def test_the_live_the_client_gets_is_the_recorders_driver_gate_flags_and_the_policys_alteration(tmp_path, monkeypatch):
     sim = tmp_path / "sim"
@@ -272,3 +305,37 @@ def test_the_quota_tally_counts_every_intervention_of_an_episode(tmp_path):
     (tmp_path / "episode_1.interventions.json").write_text(json.dumps(
         {"phase": "approach", "interventions": [{"phase": "approach"}, {"phase": "grasp"}, {"phase": "grasp"}]}))
     assert flags.tally(tmp_path) == {"approach": 2, "grasp": 2}
+
+
+def test_the_correcting_expert_checks_its_params_and_its_task():
+    from recovery.core.registry import REGISTRY
+    from recovery.plugins.experts import moveit_correct  # noqa: F401  (registers it)
+    spec = parse(RAW)
+    REGISTRY.create("expert", "moveit_correct", spec, {"backoff_m": 0.08, "planning_s": 10})
+    for params, match in [({"back": 1}, "live.expert.back: unknown key"), ({"backoff_m": 0}, "live.expert.backoff_m"),
+                          ({"planning_s": "1"}, "live.expert.planning_s"), ({"keep_fold_drive": 1}, "live.expert.keep_fold_drive")]:
+        with pytest.raises(SpecError, match=match):
+            REGISTRY.create("expert", "moveit_correct", spec, params)
+    with pytest.raises(SpecError, match="has an expert for"):
+        REGISTRY.create("expert", "moveit_correct", dataclasses.replace(spec, task="stack_cups"), {})
+
+
+def test_a_dropped_clip_does_not_use_up_the_quota(tmp_path):
+    (tmp_path / "episode_0.interventions.json").write_text(json.dumps({"phase": "approach", "dropped": "no regrasp"}))
+    (tmp_path / "episode_1.interventions.json").write_text(json.dumps({"phase": "approach", "dropped": None}))
+    assert flags.tally(tmp_path) == {"approach": 1}
+
+
+def test_passes_under_relaxed_rules_are_counted_apart_and_the_coupled_report_says_so(tmp_path):
+    from recovery.core.coupling import Coupled
+    rollouts = {}
+    for seed, side in ((1, {"relaxed": True}), (2, {}), (3, {"relaxed": True})):
+        result = tmp_path / f"{seed}_sim" / "episode_0.json"
+        result.parent.mkdir()
+        flags.write(result.parent, 0, {"takeover_t": None, "segments": [], **side})
+        rollouts[f"{seed}_r0"] = {"tries": [{"record": {"result_file": str(result), "passed": seed != 3}}]}
+    (tmp_path / "results.json").write_text(json.dumps({"sets": {"train": {"rollouts": rollouts}}}))
+    assert live.summary(tmp_path)["relaxed"] == {"episodes": 2, "policy_only_success": 1}
+    spec = SimpleNamespace(live=SimpleNamespace(plugin="dagger"), phases=None)
+    report = Coupled(SimpleNamespace(spec=spec), tmp_path).report()
+    assert "2 of them ran under the recorder's relaxed rules (1 of the policy's passes): not strict passes" in report

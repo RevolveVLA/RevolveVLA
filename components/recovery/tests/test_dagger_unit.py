@@ -10,6 +10,7 @@ import numpy as np
 from recovery.core.interfaces import Gate, LiveContext
 from recovery.core.registry import REGISTRY
 from recovery.core.spec import parse
+from recovery.plugins.experts import moveit_correct  # noqa: F401  (registers it)
 from recovery.plugins.live import dagger
 from revolve_common.sim_fake import FakeSession
 
@@ -166,4 +167,97 @@ def test_validate_names_the_yaml_path_of_what_is_wrong(tmp_path):
         with pytest.raises(SpecError, match=match):
             REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
     spec = spec_of(triggers=[PHASE_TIME], expert={"plugin": "fake_takeover"})
+    REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+
+
+RULES = {"budget_s": 90, "phases": {"open": {"while": {"for_s": 30}}}, "sanity": {"robot_contacts": {"for_s": 8}}}
+
+
+def test_the_rules_go_to_the_evaluator_before_the_episode_starts_and_only_when_the_spec_has_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(dagger.DAgger, "send_rules", lambda self, ctx: LOG.append(("rules", self.rules)))
+    client, recorder, ctx, drive, _ = episode(tmp_path, rules=RULES)
+    assert LOG[-1] == ("rules", RULES)                                             # the recorder's drive: before the start
+    run(client, drive)
+    assert [x[0] for x in LOG if isinstance(x, tuple)] == ["prepare", "rules", "start", "takeover"]
+    LOG.clear()
+    client, recorder, ctx, drive, _ = episode(tmp_path)
+    assert not [x for x in LOG if x[0] == "rules"]
+
+
+def test_rules_that_do_not_fit_the_task_are_refused_before_anything_runs():
+    for rules, match in [({"budget": 3}, "live.rules.budget"), ({"phases": {"open": {"for_s": 1}}}, "live.rules.phases.open.for_s")]:
+        with pytest.raises(SpecError, match=match):
+            spec = spec_of(triggers=[PHASE_TIME], rules=rules)
+            REGISTRY.create("live", "dagger", spec, spec.live.params)
+    for rules, match in [({"phases": {"fly": {"timeout_s": 3}}}, "unknown phase"), ({"sanity": {"x": {"for_s": 1}}}, "unknown check")]:
+        spec = spec_of(triggers=[PHASE_TIME], rules=rules)
+        with pytest.raises(SpecError, match=match):
+            REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+    spec = spec_of(triggers=[PHASE_TIME], rules=RULES)
+    REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+
+
+def test_an_expert_that_judges_its_clip_has_why_not_to_keep_it_in_the_sidecar(tmp_path):
+    def dropped(script=None, **expert):
+        out = tmp_path / str(len(list(tmp_path.iterdir())))                        # its own sim folder
+        out.mkdir()
+        client, recorder, ctx, drive, _ = episode(out, script, expert={"plugin": "fake_takeover", **expert})
+        run(client, drive)
+        return recorder.finish({"episode": 0, "result": client.wait_files(0)})
+    assert dropped(judges=True)["dropped"] is None
+    assert dropped(judges=True, drop="no regrasp")["dropped"] == "no regrasp"
+    assert dropped(Script(expert_works=False, end_s=4.0), judges=True, drop="no regrasp")["dropped"].startswith("the task failed")
+    assert "dropped" not in dropped()                                             # an expert that does not judge: as before
+
+
+def test_an_expert_that_judges_its_clip_and_raises_has_it_dropped_even_when_the_episode_passes(tmp_path):
+    def flags_of(name, **expert):
+        out = tmp_path / name
+        out.mkdir()
+        client, recorder, ctx, drive, _ = episode(out, expert={"plugin": "fake_takeover", "raises": True, "lucky": True, **expert})
+        _, result = run(client, drive)
+        assert result["passed"]                                                   # a pass by luck
+        return recorder.finish({"episode": 0, "result": client.wait_files(0)})
+    assert flags_of("judging", judges=True)["dropped"] == "the expert raised RuntimeError: planner died"
+    assert "dropped" not in flags_of("plain")                                     # moveit_takeover's kind: as before
+
+
+def test_a_grip_trigger_on_a_joint_the_robots_hand_does_not_have_is_refused_at_validation():
+    grip = {"plugin": "lost_grip", "finger": "panda_finger_jont1", "closed": 0.02, "empty": 0.004}
+    spec = spec_of(triggers=[grip])
+    with pytest.raises(SpecError, match="not a joint of the robot's hand \\(panda_finger_joint1\\)"):
+        REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+    spec = spec_of(triggers=[{**grip, "finger": "panda_finger_joint1"}])
+    REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+
+
+def test_the_experts_span_starts_once_its_first_command_is_in_force(tmp_path):
+    """The takeover's first moments still carry the policy's last command: not part of the kept segment."""
+    client, recorder, ctx, drive, _ = episode(tmp_path, record="interventions",
+                                              expert={"plugin": "fake_takeover", "late_s": 0.01})
+    run(client, drive)
+    flags = recorder.finish({"episode": 0, "result": client.wait_files(0)})
+    commanded = recorder.takes[0].commanded_sim_t - L.START
+    assert flags["takeover_t"] < commanded < flags["segment"][0] <= flags["takeover_t"] + 1 / 30 + 0.02
+    assert flags["segment"][0] - commanded == pytest.approx(dagger.IN_FORCE_S, abs=1e-3)
+    assert flags["segments"] == [[0.0, flags["segment"][0], "policy"], [*flags["segment"], "expert"]]
+
+
+def test_rules_with_a_longer_budget_stretch_the_clients_limits_and_the_sidecar_says_the_episode_was_relaxed(tmp_path, monkeypatch):
+    monkeypatch.setattr(dagger.DAgger, "send_rules", lambda self, ctx: None)
+    for rules, stretch in ((None, 1.0), ({"budget_s": 90}, 2.0), ({"budget_s": 20}, 1.0), ({"sanity": {}}, 1.0)):
+        spec = spec_of(triggers=[PHASE_TIME], **({"rules": rules} if rules else {}))
+        assert REGISTRY.create("live", "dagger", spec, spec.live.params).stretch == stretch, rules
+    client, recorder, ctx, drive, _ = episode(tmp_path)
+    run(client, drive)
+    result = client.wait_files(0)
+    assert "relaxed" not in recorder.finish({"episode": 0, "result": result})
+    assert recorder.finish({"episode": 0, "result": {**result, "rules": RULES}})["relaxed"] is True
+
+
+def test_a_handback_is_refused_for_an_expert_that_takes_over_for_good():
+    spec = spec_of(triggers=[PHASE_TIME], handback={"when": "phase_done"}, expert={"plugin": "moveit_correct"})
+    with pytest.raises(SpecError, match="live.handback: expert moveit_correct takes over for good"):
+        REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)
+    spec = spec_of(triggers=[PHASE_TIME], handback={"when": "phase_done"})
     REGISTRY.create("live", "dagger", spec, spec.live.params).validate(spec)

@@ -25,13 +25,18 @@ Same shape as datagen and evaluation: `core/` + `plugins/`, one yaml, its own en
   restart. `relaunch` launches a sim per job.
 - `check`: every job ran and every phase has its quota of recorded episodes. `keep: successes` records only the tries the evaluator accepted.
 - `live`: a live recorder plugin that runs inside rollouts (`core/interfaces.py`): `dagger` supervises the policy with privileged state
-  (`triggers`, as in `revolve_common.supervision`), checks before each action, and at the first firing an expert (`moveit_takeover`: the
-  moveit expert's `resume`) takes over for good: the policy stops publishing and the rest of its chunk is dropped. With `from: {eval:
+  (`triggers`, as in `revolve_common.supervision`), checks before each action, and at the first firing an expert takes over for good:
+  the policy stops publishing and the rest of its chunk is dropped. Experts: `moveit_takeover` (the moveit expert's `resume`) or
+  `moveit_correct` (opens the hand, backs off without the planner, regrasps from where the robot is; says whether the clip is worth
+  keeping). With `from: {eval:
   <evaluation spec>, sets: [..], heldout: [..]}` the stage `live` rolls that spec's sets out with its policy (the evaluation's own
   pipeline and `sim` rollout, in `<out>/live/`) under the recorder; `from.sets` default = its sets that are not held-out, `from.heldout`
   = the sets that must stay unseen (default: its held-out sets); seeds that overlap them, or the training spec's aside pools, are refused.
   Params: `triggers` (required), `expert`, `record: full | interventions`, `quota {phase: takeovers}` (a full phase gets no more
-  takeovers: the evaluator's verdict stands; checked when an episode starts, so parallel workers can overshoot by a few). Policies that
+  takeovers: the evaluator's verdict stands; checked when an episode starts, so parallel workers can overshoot by a few),
+  `rules` (what the evaluator allows the supervised episodes only, `revolve_common.episode_rules`: `budget_s`, phase `timeout_s`,
+  `for_s` of `while` / sanity checks; such episodes are counted apart, `relaxed`, and the recipe's `rollouts` source skips them).
+  `moveit_correct` takes no `handback`. Policies that
   can be halted stream actions (`oracle`, `frozen`, `noisy_expert`, a served policy); `expert` cannot. A spec has `phases`, `live` or both
   (standalone, phase-wise recovery needs `from.eval` = a finished run dir, a live run an evaluation spec: two specs then; coupled to an
   evaluation, one spec can have both: see below).
@@ -52,11 +57,13 @@ failures, unreproducible, selected, recorded, quota fill), `<phase>/<failure id>
 `sims/<slot>/` (the sims' episode results and bags), `logs/`; a live run: `live/` (an evaluation run: results.json, report.md,
 `<set>/<seed>_sim/episode_<n>.{json,_bag,interventions.json}`, `summary.json`). The sidecar `episode_<n>.interventions.json`
 (`core/flags.py`) holds the flags a bag cannot: `takeover_t`, `trigger`, `phase`, `segments [[t0, t1, "policy" | "expert"]]`, ...; the
-manifest has one `recovery.kind: dagger` entry per episode with a takeover.
+manifest has one `recovery.kind: dagger` entry per episode with a takeover, except those whose expert dropped the clip
+(`dropped: {"<set>/<rollout>": why}` in the manifest and the summary).
 
 ## Plugins (`src/recovery/plugins/<kinds>/`, or modules on $RECOVERY_PLUGIN_PATH)
 `runner` (`sim`, `fake`), `scanner` (`container`: the scan in the simulator image; `local`: in this process), `live` (`dagger`), `expert`
-(`moveit_takeover`); `policies/` (`frozen`, `noisy_expert`: bad policies for the evaluation registry that force the triggers).
+(`moveit_takeover`, `moveit_correct`); `policies/` (`frozen`, `noisy_expert`, `fumble`, `loose_grip`: bad policies for the evaluation
+registry that force the triggers).
 
 ## Tests
 ```

@@ -113,3 +113,15 @@ def test_without_a_stream_twist_publishes_at_once_and_ending_publishes_nothing(i
 
 def test_the_stream_rate_is_the_base_rate():
     assert motion.RATE_HZ >= 30.0                                # DATAGEN-v2.md 5.2: 30 Hz or faster
+
+
+def test_the_stream_says_when_its_first_command_was_out(io):
+    before = io.client.now()
+    io.begin_episode()
+    assert io.wait_for(lambda: io.commanded_t is not None, 2.0)
+    first = io.commanded_t
+    assert all(published(io, t) for t in (ARM, HAND, CMD)) and before <= first <= io.client.now()
+    time.sleep(0.1)
+    assert io.commanded_t == first                             # of the first one
+    io.begin_episode(stream=False)
+    assert io.commanded_t is None

@@ -625,3 +625,20 @@ def test_two_slots_run_two_configs_of_one_world_on_two_sims_each_warm_resetting_
     assert sorted(got) == ["1_r0", "2_r0", "4_r0"] and all(e["passed"] for e in got.values())
     assert len(r.sessions) == 2 and all(s.launches == 1 and s.closed == 1 for s in r.sessions)    # a sim per slot, not one per world
     assert sum("--reset-to" in c[0] for c in r.client_calls) == 1 and not r.scenes                 # d: the free slot's warm reset
+
+
+def test_a_live_wrapper_that_allows_a_longer_episode_stretches_the_wall_limits(tmp_path, monkeypatch):
+    """Supervised episodes may run longer than the task's budget: the client's wall limits grow with them, and only theirs."""
+    waited = []
+    monkeypatch.setattr(C, "stream", lambda client, n, s, publish, **kw: waited.append(("stream", kw["timeout_s"])) or 0)
+    real = FakeClient.wait_result
+    monkeypatch.setattr(FakeClient, "wait_result", lambda self, n, timeout_s: waited.append(("result", timeout_s)) or real(self, n))
+    sess = FakeSession(tmp_path / "scene.yaml", "mobile_panda", "open_fridge_door", tmp_path / "sim", "n", 100)
+    sess.start()
+
+    class Longer(C.Live):
+        stretch = 2.0
+    for name, live in (("plain", C.NO_LIVE), ("longer", Longer())):
+        C.play(FakeClient(sess), tmp_path / name, series(), lambda *a: None, reset=False, live=live)
+    usual, result = C.RESULT_TIMEOUT_S + 60.0, C.RESULT_TIMEOUT_S
+    assert waited == [("stream", usual), ("result", result), ("stream", 2 * usual), ("result", 2 * result)]

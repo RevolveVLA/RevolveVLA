@@ -89,13 +89,24 @@ def test_every_problem_is_listed(exp):
     assert "eval.heldout" in str(e.value) and "source 'dagger'" in str(e.value)
 
 
-def test_a_recipe_source_cut_to_a_segment_is_refused(exp, tmp_path):
+def test_a_dagger_source_may_be_cut_to_the_experts_spans(exp, tmp_path):
     d = yaml.safe_load((REPO / "specs" / "recipes" / "fridge_loop.yaml").read_text())
     d["sources"]["dagger"]["segment"] = "interventions"
+    cut = tmp_path / "recipe.yaml"
+    cut.write_text(yaml.safe_dump(d))
+    edit(exp, lambda x: x.update(recipe=str(cut)))
+    load(exp)
+
+
+@pytest.mark.parametrize("source, segment", [("base", "interventions"), ("rollouts", "interventions"),
+                                             ("recovery", "interventions"), ("dagger", "half")])
+def test_any_other_cut_recipe_source_is_refused(exp, tmp_path, source, segment):
+    d = yaml.safe_load((REPO / "specs" / "recipes" / "fridge_loop.yaml").read_text())
+    d["sources"][source]["segment"] = segment
     bad = tmp_path / "recipe.yaml"
     bad.write_text(yaml.safe_dump(d))
     edit(exp, lambda x: x.update(recipe=str(bad)))
-    with pytest.raises(specs.SpecError, match="source 'dagger': segment 'interventions', but the dataset converts whole episodes"):
+    with pytest.raises(specs.SpecError, match=f"source '{source}': segment '{segment}', but only a `kind: dagger`"):
         load(exp)
 
 

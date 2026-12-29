@@ -1,6 +1,7 @@
 # The SmolVLA fridge checkpoint (specs/eval/fridge_smolvla_v2.yaml) under DAgger: 5 rollouts on 5 scenes sampled from the
-# training ranges, the policy is supervised, an expert takes over at the first trigger and hands control back to the policy at the end
-# of the phase it took over in (specs/recovery/fridge_smolvla_dagger.yaml), into runs/eval/fridge_smolvla_dagger/recovery/.
+# training ranges, the policy is supervised, an expert takes over for good at the first mistake
+# (specs/recovery/fridge_smolvla_dagger.yaml), into runs/eval/fridge_smolvla_dagger/recovery/. These episodes run under that spec's
+# relaxed rules, so their verdicts are not strict passes (the report says so).
 # `./revolve evaluate specs/eval/fridge_smolvla_dagger.yaml [all|rollout]`; needs no datagen run (the scenes are drawn here).
 train: specs/datagen/fridge_panda_v2.yaml
 ckpt: {source: local, path: runs/ckpts/modal_smolvla30k_030000}

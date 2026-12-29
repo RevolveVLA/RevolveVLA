@@ -169,7 +169,7 @@ class FakeRobot:
         if self.stop():
             raise Stopped()
     def phase(self): return "approach"
-    def wait(self, s): self.check()
+    def wait(self, s, wall_s=None): self.check()
     def wait_for(self, pred, wall_s): return True
     def joints(self):
         q = {j: v + self.arm_error for j, v in zip(self.case["arm_joints"], self.folded)}

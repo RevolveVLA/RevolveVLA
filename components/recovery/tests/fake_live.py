@@ -103,17 +103,24 @@ class StateStub:
 
 class FakeExpert:
     """expert fake_takeover: finishes the episode at once (the result is out; passed) unless its `fail` param says it cannot.
-    With `drives` it drives until `ctx.stop()` says to hand back (then it returns, the episode runs on) or the result is out."""
+    With `drives` it drives until `ctx.stop()` says to hand back (then it returns, the episode runs on) or the result is out.
+    With `judges` it says whether its clip is worth keeping: `drop` = why not (None: it is)."""
 
     def __init__(self, spec, params):
         self.fail, self.raises, self.drives = params.get("fail", False), params.get("raises", False), params.get("drives", False)
+        self.late_s = params.get("late_s")
+        self.lucky, self.judges_clips = params.get("lucky", False), params.get("judges", False)
+        self.verdict = {"dropped": params.get("drop")} if self.judges_clips else {}
 
     def prepare(self, ctx):
         LOG.append(("prepare", ctx.task))
 
     def takeover(self, ctx, why):
         LOG.append(("takeover", why))
+        if self.late_s is not None:                                        # its first command goes out this late
+            self.verdict = {**self.verdict, "commanded_sim_t": ctx.client.state()["t"] + self.late_s}
         if self.raises:
+            ctx.client.finished = self.lucky                                   # the episode passes all the same
             raise RuntimeError("planner died")
         if self.drives:
             while not ctx.stop() and not ctx.client.has_result(0):
@@ -123,7 +130,7 @@ class FakeExpert:
                 return {"expert": "fake_v1", "notes": "stopped", "max_delta_action": 0.02}
             return {"expert": "fake_v1", "notes": "ok", "max_delta_action": 0.02}
         ctx.client.finished = not self.fail and ctx.client.script.expert_works
-        return {"expert": "fake_v1", "notes": "ok", "max_delta_action": 0.02}
+        return {"expert": "fake_v1", "notes": "ok", "max_delta_action": 0.02, **self.verdict}
 
 
 REGISTRY.register("expert", "fake_takeover")(FakeExpert)

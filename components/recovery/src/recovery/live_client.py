@@ -20,6 +20,10 @@ class RecorderLive:
     def __init__(self, recorder, ctx: LiveContext, perturb=None):
         self.recorder, self.ctx, self.perturb = recorder, ctx, perturb
 
+    @property
+    def stretch(self) -> float:
+        return getattr(self.recorder, "stretch", 1.0)
+
     def halt(self) -> bool:
         return self.ctx.gate()
 

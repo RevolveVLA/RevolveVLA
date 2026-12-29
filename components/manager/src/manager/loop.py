@@ -10,7 +10,7 @@ step's status.json (progress and last line, as the wrapper's /status serves them
 Monitoring: a step whose progress, last line and newest file under its output directory do not change for stall_timeout_s is
 cancelled (SIGTERM to its wrapper, which cancels the commands, then SIGKILL): attempt "stalled".
 Failure policy: a failed or stalled step is retried once (the components resume from their state), then the experiment stops with
-status failed and the error in summary.json. Resume: state.json is written before a step's process starts; a restarted manager
+status failed and the error in summary.json. A DAgger step that runs in rounds (`recovery.fill`) has that per round. Resume: state.json is written before a step's process starts; a restarted manager
 re-attaches to a step process that is still running, or reads the result.json of one that finished meanwhile; a step that is
 done is never run again.
 GPU preflight: before a step that needs the GPU (plan.GPU_STEPS; train only on the local backend) and every REVOLVE_GPU_CHECK_S
@@ -232,13 +232,15 @@ class Manager:
         except gpu.GpuError as e:
             raise GpuUnhealthy(f"turn {k} {step}: {e}") from None
 
-    # -------------------------------------------------- one step (launch or re-attach, retry once)
+    # -------------------------------------------------- one step (launch or re-attach, retry once, more rounds)
     def run_step(self, k, step):
         s = self.state["turns"][k]["steps"][step]
         while True:
             att = s["attempts"][-1] if s["attempts"] else None
             if att is None or att["state"] != "running":
-                failed = [a for a in s["attempts"][s.get("since", 0):] if a["state"] in FAILED]
+                r = len(s.get("rounds", [])) + 1
+                failed = [a for a in s["attempts"][s.get("since", 0):]
+                          if a["state"] in FAILED and a.get("params", {}).get("round", 1) == r]
                 if len(failed) >= 2:
                     s["state"] = "failed"
                     self.state["error"] = f"turn {k} {step}: failed twice (last: {failed[-1].get('error')})"
@@ -254,6 +256,11 @@ class Manager:
             if att["state"] == "succeeded":
                 outputs, err = P.collect(step, att["params"])
                 if err is None:
+                    outputs = P.finish(s, self.e, step, att["params"], outputs)
+                    if outputs is None:
+                        say(f"turn {k} {step}: round {len(s['rounds'])} got {s['rounds'][-1]['got']}, still short: another round")
+                        self.save()                   # the finished round, before the next one exists
+                        continue
                     s.update(state="done", outputs=outputs)
                     say(f"turn {k} {step}: done {json.dumps({x: y for x, y in outputs.items() if x not in ('sets', 'items')})}")
                     return

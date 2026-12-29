@@ -25,6 +25,7 @@ recovery:                        # both optional
   phases: specs/recovery/fridge_smolvla_phases.yaml    # phase-wise, on the failures of the previous checkpoint's evaluation
   dagger: specs/recovery/fridge_smolvla_dagger.yaml    # the previous checkpoint rolled out under the recorder
   quota: specs                                         # per phase, what the two record: their own quota | recipe (below)
+  fill: {max_rounds: 3}                                # DAgger runs again while short; needs quota: recipe (below; default: once)
 recipe: specs/recipes/fridge_loop.yaml                 # the data of each round; needs a `train` split
 training: {mode: finetune_last, steps: 2000, batch_size: 16, backend: gpu_machine, settings: {scratch: ~/revolve_scratch}}
 stop:                            # optional; default: every held-out rollout passes on its first try
@@ -39,6 +40,15 @@ sources of a kind (two add up) becomes the quota of that kind's spec (`phases.qu
 does not list. A `take` that is `all` or one number (for the whole source, or for a phase) leaves the spec's own quota. It needs
 `unit: episodes` and a source of each kind that has a recovery spec. With `specs` (default) `./revolve validate` and `run` warn where
 the recipe takes more of a phase than the spec's quota records.
+
+**Filling what is short.** With `recovery.fill: {max_rounds: n}` the `dagger` step counts, per phase, the passed episodes its run
+recorded against what the recipe takes, and runs again for the missing ones, up to `n` runs a turn. An extra round (`r` >= 2) is
+`turn_k/recovery_dagger_r<r>`: the same `kind: sampled` sets of the evaluation on new scenes (seeds above every eval set and
+training split; `sobol` / `lhs` sets are drawn `random`, as their points repeat from pool to pool). It stops early when a round
+added nothing to any phase that was short: a full phase gets no takeover, so a policy that always fails there never reaches the
+next one. The recipe reads all rounds; a resume never runs a finished one again. Phase-wise recovery is bounded by the failures
+there are and is not repeated. It needs `quota: recipe`, a `dagger` spec, a number per phase in the recipe and a `kind: sampled`
+set the DAgger spec mines.
 
 `training` is what `./revolve train` takes (`mode`, `base`, `steps`, `batch_size`, `backend`, `settings`, `save_every`). The loop
 supplies the dataset, `--prev` (the previous checkpoint) and `--val-dataset` (the round's `val` split, when it has one). Turn 0 has

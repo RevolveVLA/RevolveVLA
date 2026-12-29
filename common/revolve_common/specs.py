@@ -753,13 +753,19 @@ class Training(Strict):
     save_every: int | None = Field(default=None, ge=1)
 
 
+class Fill(Strict):
+    max_rounds: int = Field(ge=1)             # DAgger runs a turn, the first one included
+
+
 class Recovery(Strict):
     """The recovery specs of a turn: `phases` (a spec with `phases:`, run on the failures of the previous checkpoint's evaluation)
     and `dagger` (a spec with `live:`, which rolls that checkpoint out under the recorder). `quota`: how many episodes per phase
-    they record: their own (`specs`) or what the recipe takes of them (`recipe`)."""
+    they record: their own (`specs`) or what the recipe takes of them (`recipe`). `fill`: DAgger runs again, on new scenes, while
+    a phase has fewer passed episodes than the recipe takes."""
     phases: str | None = None
     dagger: str | None = None
     quota: Literal["specs", "recipe"] = "specs"
+    fill: Fill | None = None
 
     @property
     def named(self):
@@ -822,6 +828,8 @@ def check_experiment(exp, repo):
             errs.append(f"recipe: source {n!r}: passed {src['passed']!r}, but the dataset converts passed episodes only (`passed: true`)")
     if exp.recovery.quota == "recipe":
         errs += check_recipe_quota(exp, repo)
+    if exp.recovery.fill:
+        errs += check_fill(exp, repo)
     return errs
 
 
@@ -882,6 +890,27 @@ def check_recipe_quota(exp, repo):
             phases = task_phases(repo, a.task)
             errs += [f"recipe: take.{'+'.join(a.sources)}.{p}: not a phase of task {a.task} (phases: {', '.join(phases)})"
                      for p in a.take if p not in phases]
+    return errs
+
+
+def fill_sets(exp, repo) -> list[str]:
+    """The eval sets an extra DAgger round rolls out: the `kind: sampled` ones the DAgger spec mines."""
+    sets = read_yaml(repo / exp.eval.spec).get("sets") or {}
+    origin = read_yaml(repo / exp.recovery.dagger).get("from") or {}
+    return [n for n, d in sets.items() if "from" not in d and d.get("kind") == "sampled"
+            and n in origin.get("sets", sets) and n not in origin.get("heldout", ())]
+
+
+def check_fill(exp, repo):
+    """What `recovery.fill` needs -> error lines."""
+    if exp.recovery.quota != "recipe" or not exp.recovery.dagger:
+        return ["recovery.fill: needs `recovery.quota: recipe` and a `recovery.dagger` spec"]
+    errs = []
+    if not amounts(exp, repo, "dagger").asked:
+        errs.append("recovery.fill: the recipe takes no number per phase of the DAgger runs (take.<source>: {phase: n}): nothing to fill")
+    if not fill_sets(exp, repo):
+        errs.append(f"recovery.fill: {exp.eval.spec} has no `kind: sampled` set that {exp.recovery.dagger} mines: an extra round "
+                    "has no new scenes to roll out")
     return errs
 
 

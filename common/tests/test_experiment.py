@@ -216,3 +216,45 @@ def test_a_recipe_the_quota_cannot_come_from_is_refused(exp, tmp_path, fn, needl
     with pytest.raises(specs.SpecError) as e:
         load(exp)
     assert needle in str(e.value)
+
+
+# ------------------------------------------------------------------ recovery.fill
+def sampled_eval(exp, tmp_path):
+    """The experiment on a copy of its eval spec with a mined `kind: sampled` set, `scenes`."""
+    d = yaml.safe_load((REPO / "specs" / "eval" / "fridge_smolvla_v2.yaml").read_text())
+    d["sets"]["scenes"] = dict(kind="sampled", count=5, sampler={"strategy": "sobol"}, pool={"initial": [700, 709]})
+    p = tmp_path / "eval.yaml"
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+    return edit(exp, lambda x: x["eval"].update(spec=str(p)))
+
+
+def fill(exp, **over):
+    return edit(exp, lambda d: d["recovery"].update({"quota": "recipe", "fill": {"max_rounds": 3}, **over}))
+
+
+def test_fill(exp, tmp_path):
+    e = load(fill(sampled_eval(exp, tmp_path)))
+    assert e.recovery.fill.max_rounds == 3 and specs.fill_sets(e, REPO) == ["scenes"]
+    assert sorted(e.refs) == ["datagen", "eval.spec", "recipe", "recovery.dagger", "recovery.phases"]
+
+
+@pytest.mark.parametrize("over, needle", [
+    ({"quota": "specs"}, "recovery.fill: needs `recovery.quota: recipe`"),
+    ({"dagger": None, "phases": None}, "recovery.fill: needs `recovery.quota: recipe` and a `recovery.dagger` spec"),
+    ({"fill": {"max_rounds": 0}}, "recovery.fill.max_rounds"),
+])
+def test_bad_fill(exp, tmp_path, over, needle):
+    fill(sampled_eval(exp, tmp_path), **over)
+    with pytest.raises(specs.SpecError) as e:
+        load(exp)
+    assert needle in str(e.value)
+
+
+def test_fill_needs_a_sampled_mined_set_and_a_number_per_phase(exp, tmp_path):
+    fill(exp)                                                   # the repo's eval spec mines training starts only
+    with pytest.raises(specs.SpecError, match="recovery.fill: .* has no `kind: sampled` set that .* mines"):
+        load(exp)
+    sampled_eval(exp, tmp_path)
+    recipe(exp, tmp_path, lambda d: d["take"].update(dagger="all"))
+    with pytest.raises(specs.SpecError, match="recovery.fill: the recipe takes no number per phase"):
+        load(exp)

@@ -8,7 +8,9 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
+sys.path[:0] = [str(REPO / "components" / "manager" / "src")] + [str(REPO / "components" / c / "src")
+                                                                  for c in ("datagen", "evaluation", "recovery", "recipe")]
+from manager import bind  # noqa: E402
 from manager import cli  # noqa: E402
 from manager import plan as P  # noqa: E402
 
@@ -231,7 +233,6 @@ def ood_exp(tmp_path):
 
 
 def test_every_heldout_set_is_kept_out_and_none_is_mined(ood_exp, paths):
-    from manager import bind
     assert bind.heldout_sets(ood_exp) == ["heldout", "ood"] and bind.mined_sets(ood_exp) == ["train"]
     assert bind.recipe(ood_exp, paths, 1)["exclude"] == [str(paths.eval(0) / s) for s in ("heldout", "ood")]
     st = P.new_state(ood_exp, SPEC)
@@ -368,3 +369,122 @@ def test_dry_run_warns_where_the_recipe_asks_for_more_than_the_specs_record(monk
     assert cli.dry_run(str(SPEC), 1) == 0
     out = capsys.readouterr()
     assert "WARN recovery.dagger: the recipe takes 15 `open` episodes" in out.err and "WARN" not in out.out
+
+
+# ------------------------------------------------------------------ recovery.fill: rounds of the dagger step
+SAMPLED = dict(kind="sampled", count=5, sampler={"strategy": "sobol"}, pool={"initial": [700, 709], "replacement": [710, 729]})
+
+
+def fill_experiment(tmp_path, max_rounds=3, take=None):
+    """The example with `recovery.fill`: an eval spec with a mined `kind: sampled` set, `take` of the DAgger runs."""
+    ev = yaml.safe_load((REPO / specs.load_experiment(SPEC).eval.spec).read_text())
+    ev["sets"]["scenes"] = SAMPLED
+    rec = yaml.safe_load((REPO / specs.load_experiment(SPEC).recipe).read_text())
+    rec["take"]["dagger"] = take or {"approach": 10, "grasp": 10}
+    (tmp_path / "eval.yaml").write_text(yaml.safe_dump(ev, sort_keys=False))
+    (tmp_path / "recipe.yaml").write_text(yaml.safe_dump(rec, sort_keys=False))
+    e = specs.load_experiment(SPEC)
+    recovery = e.recovery.model_copy(update={"quota": "recipe", "fill": specs.Fill(max_rounds=max_rounds)})
+    return experiment(eval=specs.EvalRef(spec=str(tmp_path / "eval.yaml"), heldout=["heldout"]), recipe=str(tmp_path / "recipe.yaml"),
+                      recovery=recovery)
+
+
+def run_round(s, e, st, paths, **got):
+    """The next round of turn 1's dagger step, recording `got` passed episodes per phase -> (its params, finish's answer)."""
+    params = P.step_params(st, 1, "dagger", e, paths)
+    return params, P.finish(s, e, "dagger", params, dict(episodes=sum(got.values()), errors={}, got=got))
+
+
+def turn_1(e):
+    st = P.new_state(e, SPEC)
+    st["turns"].append(P.new_turn(1))
+    return st, st["turns"][1]["steps"]["dagger"]
+
+
+def test_rounds_ask_for_what_is_missing_and_the_recipe_reads_them_all(tmp_path, paths):
+    e = fill_experiment(tmp_path)
+    st, s = turn_1(e)
+    params, out = run_round(s, e, st, paths, approach=4, grasp=10)
+    assert out is None and params["asked"] == {"approach": 10, "grasp": 10} and "round" not in params
+    assert params["specs"][str(paths.turn(1) / "specs" / "recover_dagger.yaml")]["live"]["quota"] == {"approach": 10, "grasp": 10, "open": 0}
+    assert P.step_params(st, 1, "recipe", e, paths)["specs"].popitem()[1]["sources"]["dagger"]["run"].endswith("turn_1/recovery_dagger")
+    params, out = run_round(s, e, st, paths, approach=4)
+    assert out is None and params["round"] == 2 and params["out"] == str(paths.dagger(1, 2)) == params["watch"]
+    spec = paths.turn(1) / "specs" / "recover_dagger_r2.yaml"
+    doc = params["specs"][str(spec)]
+    assert params["commands"] == [paths.cmd("recover", spec, "live")] and doc["live"]["quota"] == {"approach": 6, "grasp": 0, "open": 0}
+    assert doc["from"] == {"eval": bind.ref(paths.dagger_eval_spec(1, 2)), "sets": ["scenes"]} and doc["out"].endswith("recovery_dagger_r2")
+    assert str(paths.dagger_eval_spec(1, 2)) in params["specs"]
+    params, out = run_round(s, e, st, paths, approach=2)
+    assert params["out"] == str(paths.dagger(1, 3)) and (out["rounds"], out["episodes"], out["got"], out["short"]) == (
+        3, 20, {"approach": 10, "grasp": 10}, None)
+    runs = P.step_params(st, 1, "recipe", e, paths)["specs"].popitem()[1]["sources"]
+    assert [Path(r).name for r in runs["dagger"]["run"]] == ["recovery_dagger", "recovery_dagger_r2", "recovery_dagger_r3"]
+    assert runs["recovery"]["run"].endswith("turn_1/recovery_phases")
+
+
+@pytest.mark.parametrize("rounds, why", [
+    ([dict(approach=4), dict()], "nothing new in a round"),
+    ([dict()], "nothing new in a round"),
+    ([dict(approach=4, grasp=1), dict(approach=1), dict(grasp=1)], "max_rounds"),
+    ([dict(approach=10), dict(approach=3)], "nothing new in a round"),        # nothing to what was short: a full phase is no progress
+    ([dict(approach=10, grasp=10)], None),
+])
+def test_when_the_rounds_stop(tmp_path, paths, rounds, why):
+    e = fill_experiment(tmp_path)
+    st, s = turn_1(e)
+    for got in rounds[:-1]:
+        assert run_round(s, e, st, paths, **got)[1] is None
+    out = run_round(s, e, st, paths, **rounds[-1])[1]
+    assert out["short"] == why and out["rounds"] == len(rounds) == len(s["rounds"])
+
+
+def test_without_fill_one_run_is_all(tmp_path, paths, exp):
+    for e in (exp, experiment(recovery=exp.recovery.model_copy(update={"quota": "recipe"}))):
+        st, s = turn_1(e)
+        params = P.step_params(st, 1, "dagger", e, paths)
+        outputs = dict(episodes=1, errors={}, got={"approach": 1})
+        assert P.finish(s, e, "dagger", params, outputs) is not None and "rounds" not in s
+
+
+def test_extra_rounds_draw_scenes_no_set_has_seen(tmp_path, paths):
+    """Fresh seeds: outside the held-out pools, the training splits and every other round, and other scenes than round 1's."""
+    import dataclasses
+
+    from datagen.core import registry
+    from evaluation.core.spec import load as load_eval
+    from recovery.core import live
+    from recovery.core.spec import load as load_recovery
+    e = fill_experiment(tmp_path)
+    taken = [r for p in [*(s.get("pool") for s in bind.load(e.eval.spec)["sets"].values()),
+                         *(s["pool"] for s in bind.load(e.datagen)["splits"].values())] if p for r in p.values()]
+    assert [500, 529] in taken and [0, 29] in taken and [700, 709] in taken
+
+    def write(path, doc):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(doc, sort_keys=False))
+        return path
+
+    def scenes(spec):
+        s = spec.sets["scenes"]
+        split = dataclasses.replace(bind_split, pool=s.pool, sampler=s.sampler)
+        return [c.values for c in registry.create("sampler", s.sampler.strategy).sample(
+            split, spec.train.dims(), s.pool.seeds()[:5], spec.train.seed)]
+
+    write(paths.datagen_spec, bind.datagen(e, paths))
+    first = load_eval(write(paths.eval_spec(0), bind.evaluate(e, paths, 0)), REPO)
+    bind_split = dataclasses.replace(first.train.splits[0], name="scenes", min_distance=None)
+    drawn, seeds = [scenes(first)], set()
+    for r in (2, 3, 4):
+        doc = bind.dagger_eval(e, paths, 1, r)
+        assert doc == bind.dagger_eval(e, paths, 1, r)                              # a resume gets the same seeds
+        assert {n: s for n, s in doc["sets"].items() if n != "scenes"} == {
+            n: s for n, s in bind.evaluate(e, paths, 0)["sets"].items() if n != "scenes"}
+        spec = load_eval(write(paths.dagger_eval_spec(1, r), doc), REPO)
+        mine = set(spec.sets["scenes"].pool.seeds())
+        assert len(mine) == 30 and not mine & seeds and not any(lo <= x <= hi for x in mine for lo, hi in taken)
+        seeds |= mine
+        dg = load_recovery(write(paths.turn(1) / "specs" / f"r{r}.yaml", bind.dagger(e, paths, 1, r, {"grasp": 1})))
+        assert list(live.live_eval_spec(dg, spec, paths.dagger(1, r)).sets) == ["scenes"]        # the leakage guard passes
+        drawn.append(scenes(spec))
+    assert all(a != b for i, a in enumerate(drawn) for b in drawn[i + 1:])

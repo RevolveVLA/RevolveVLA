@@ -1,5 +1,5 @@
 """source recovery: the episodes of a recovery run's `manifest.json` (datagen's entries + a `recovery` block). Params: `run` (the
-recovery run's out), `kind` (phase | dagger; default both), `passed` (true default | false | any), `segment` (full default |
+recovery run's out, or a list of them: one source over all), `kind` (phase | dagger; default both), `passed` (true default | false | any), `segment` (full default |
 interventions). Item phase = the phase it recovers (phase kind) or where the takeover happened (dagger); the scene is the EVALUATION
 scene it came from (`recovery.from_rollout.scene`), so it splits and is guarded like the rollouts of that scene. Labels: the episode, the trigger, the rollout it
 came from and the expert and attempt of the entry's `recovery` (else `datagen`) block.
@@ -45,19 +45,24 @@ def expert_spans(entry: Mapping, result: str) -> list[tuple[float, float]]:
 class RecoverySource(Source):
     def __init__(self, name: str, params: Mapping[str, Any], root):
         p = Params(f"sources.{name}", params, ("run", "kind", "passed", "segment"))
-        self.name, self.root, self.run, self.want = name, root, p.path("run", root), p.passed()
+        self.name, self.root, self.runs, self.want = name, root, p.paths("run", root), p.passed()
         self.only, self.segment = p.choice("kind", KINDS, None), p.choice("segment", SEGMENTS, "full")
         self.kind = self.only or "recovery"
 
     def read(self) -> Read:
-        data = read_json(os.path.join(self.run, "manifest.json"), "a recovery manifest")
         items, skipped = [], Counter()
+        for run in self.runs:
+            self.read_run(run, items, skipped)
+        return Read(items, skipped)
+
+    def read_run(self, run: str, items: list[Item], skipped: Counter) -> None:
+        data = read_json(os.path.join(run, "manifest.json"), "a recovery manifest")
         for e in data["episodes"]:
             rec = e["recovery"]
-            result = resolve(self.run, e["result"])
+            result = resolve(run, e["result"])
             if self.only and rec["kind"] != self.only or self.want is not None and bool(e["passed"]) != self.want:
                 skipped["not_wanted"] += 1
-            elif not (e.get("bag") and os.path.isdir(resolve(self.run, e["bag"]))):
+            elif not (e.get("bag") and os.path.isdir(resolve(run, e["bag"]))):
                 skipped["no_bag"] += 1
             else:
                 spans = expert_spans(e, result) if self.segment == "interventions" and rec["kind"] == "dagger" else [None]
@@ -68,6 +73,5 @@ class RecoverySource(Source):
                           **{k: rec["from_rollout"].get(k) for k in ("set", "rollout", "try")},
                           **{k: v for k, v in {**e.get("datagen", {}), **rec}.items() if k in ("expert", "attempt")}}
                 items += [Item(rec["kind"], self.name, rec["phase"], scene, scene_seed(scene), os.path.dirname(result), result,
-                               resolve(self.run, e["bag"]), span, bool(e["passed"]), e.get("task", data.get("task")),
+                               resolve(run, e["bag"]), span, bool(e["passed"]), e.get("task", data.get("task")),
                                e.get("robot", data.get("robot")), duration(result), labels) for span in spans]
-        return Read(items, skipped)

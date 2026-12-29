@@ -39,8 +39,11 @@ def bound(exp) -> list[str]:
 
         def dagger():                      # the live run's evaluation (turn 0's spec): its sets and the leakage guard
             write(paths.eval_spec(0), bind.evaluate(exp, paths, 0))
-            spec = load_recovery(write(t1 / "dagger.yaml", bind.dagger(exp, paths, 1)))
-            live.live_eval_spec(spec, live.load_eval(spec, REPO), Path(spec.out))
+            if exp.recovery.fill:          # an extra round's too: a spec of its own, on other seeds
+                write(paths.dagger_eval_spec(1, 2), bind.dagger_eval(exp, paths, 1, 2))
+            for r in (1, 2) if exp.recovery.fill else (1,):
+                spec = load_recovery(write(t1 / f"dagger_r{r}.yaml", bind.dagger(exp, paths, 1, r)))
+                live.live_eval_spec(spec, live.load_eval(spec, REPO), Path(spec.out))
         checks = {"datagen": lambda: job.load(str(write(paths.datagen_spec, bind.datagen(exp, paths))), REPO),
                   "eval": lambda: load_eval(write(paths.eval_spec(1), bind.evaluate(exp, paths, 1)), REPO),
                   "recipe": lambda: load_recipe(write(t1 / "recipe.yaml", bind.recipe(exp, paths, 1)))}

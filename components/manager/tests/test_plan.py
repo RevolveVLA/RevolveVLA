@@ -416,8 +416,8 @@ def test_rounds_ask_for_what_is_missing_and_the_recipe_reads_them_all(tmp_path, 
     assert doc["from"] == {"eval": bind.ref(paths.dagger_eval_spec(1, 2)), "sets": ["scenes"]} and doc["out"].endswith("recovery_dagger_r2")
     assert str(paths.dagger_eval_spec(1, 2)) in params["specs"]
     params, out = run_round(s, e, st, paths, approach=2)
-    assert params["out"] == str(paths.dagger(1, 3)) and (out["rounds"], out["episodes"], out["got"], out["short"]) == (
-        3, 20, {"approach": 10, "grasp": 10}, None)
+    assert params["out"] == str(paths.dagger(1, 3)) and (out["rounds"], out["episodes"]) == (3, 20)
+    assert out["asked"] == [dict(source="dagger", phase=p, asked=10, got=10, short=None) for p in ("approach", "grasp")]
     runs = P.step_params(st, 1, "recipe", e, paths)["specs"].popitem()[1]["sources"]
     assert [Path(r).name for r in runs["dagger"]["run"]] == ["recovery_dagger", "recovery_dagger_r2", "recovery_dagger_r3"]
     assert runs["recovery"]["run"].endswith("turn_1/recovery_phases")
@@ -436,15 +436,44 @@ def test_when_the_rounds_stop(tmp_path, paths, rounds, why):
     for got in rounds[:-1]:
         assert run_round(s, e, st, paths, **got)[1] is None
     out = run_round(s, e, st, paths, **rounds[-1])[1]
-    assert out["short"] == why and out["rounds"] == len(rounds) == len(s["rounds"])
+    short = {r["short"] for r in out["asked"] if r["got"] < r["asked"]}
+    assert short == ({why} if why else set()) and out["rounds"] == len(rounds) == len(s["rounds"])
 
 
-def test_without_fill_one_run_is_all(tmp_path, paths, exp):
-    for e in (exp, experiment(recovery=exp.recovery.model_copy(update={"quota": "recipe"}))):
-        st, s = turn_1(e)
-        params = P.step_params(st, 1, "dagger", e, paths)
-        outputs = dict(episodes=1, errors={}, got={"approach": 1})
-        assert P.finish(s, e, "dagger", params, outputs) is not None and "rounds" not in s
+def test_without_fill_one_run_is_all_and_without_the_new_keys_the_outputs_are_as_before(tmp_path, paths, exp):
+    st, s = turn_1(exp)
+    params = P.step_params(st, 1, "dagger", exp, paths)
+    assert not {"asked", "source", "round"} & set(params)
+    write(paths.dagger(1) / "manifest.json", dict(episodes=[dict(passed=True)]))
+    outputs, _ = P.collect("dagger", params | {"out": str(paths.dagger(1))})
+    assert P.finish(s, exp, "dagger", params, outputs) == dict(episodes=1, errors={}) and "rounds" not in s
+
+
+def test_without_fill_a_shortfall_is_reported_not_filled(paths, exp, monkeypatch, capsys):
+    """Asked / got per source and phase, in the outputs, summary.json and status; got: passed and recorded, what the recipe can take."""
+    e = experiment(recovery=exp.recovery.model_copy(update={"quota": "recipe"}))
+    st = P.new_state(e, SPEC)
+    st["turns"].append(P.new_turn(1))
+    for step, out, phases in (("recover", paths.phases(1), ["approach"] * 10), ("dagger", paths.dagger(1), ["approach"] * 5)):
+        episodes = [dict(passed=True, bag="b", recovery=dict(phase=p)) for p in phases]
+        episodes += [dict(passed=True, bag=None, recovery=dict(phase="grasp")), dict(passed=False, bag="b", recovery=dict(phase="grasp"))]
+        write(out / "manifest.json", dict(episodes=episodes))
+        params = P.step_params(st, 1, step, e, paths)
+        outputs = P.finish(st["turns"][1]["steps"][step], e, step, params, P.collect(step, params | {"out": str(out)})[0])
+        st["turns"][1]["steps"][step].update(state="done", outputs=outputs)
+        assert "rounds" not in st["turns"][1]["steps"][step]
+    P.save(st, paths)
+    recovery = json.loads((paths.exp / "summary.json").read_text())["turns"][1]["recovery"]
+    assert recovery["recover"]["asked"] == [dict(source="recovery", phase="approach", asked=10, got=10, short=None),
+                                            dict(source="recovery", phase="grasp", asked=10, got=0, short="not filled")]
+    assert [(r["source"], r["phase"], r["asked"], r["got"], r["short"]) for r in recovery["dagger"]["asked"]] == [
+        ("dagger", "approach", 5, 5, None), ("dagger", "grasp", 10, 0, "not filled"), ("dagger", "open", 15, 0, "not filled")]
+    monkeypatch.setattr(cli, "REPO", paths.exp.parent.parent)
+    monkeypatch.setattr(cli, "exp_of", lambda arg: e.name)
+    cli.status(e.name)
+    out = capsys.readouterr().out
+    assert "recovery approach: 10 of 10 asked\n      recovery grasp: 0 of 10 asked, short: not filled\n" in out
+    assert "dagger open: 0 of 15 asked, short: not filled" in out
 
 
 def test_extra_rounds_draw_scenes_no_set_has_seen(tmp_path, paths):

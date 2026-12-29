@@ -203,7 +203,7 @@ def step_params(state, k, step, exp, paths):
         spec = paths.turn(k) / "specs" / "recover_phases.yaml"
         return dict(specs={str(spec): bind.phases(exp, paths, k)},
                     commands=[paths.cmd("recover", spec, "collect"), paths.cmd("recover", spec, "run")],      # not `check`: the quota may exceed the failures
-                    out=str(paths.phases(k)), watch=str(paths.phases(k)))
+                    out=str(paths.phases(k)), watch=str(paths.phases(k)), **bind.asked(exp, "phases"))
     if step == "dagger":
         done = state["turns"][k]["steps"]["dagger"].get("rounds", [])
         r, asked = len(done) + 1, bind.asked(exp, "dagger")
@@ -307,22 +307,28 @@ def totals(rounds) -> Counter:
 
 def finish(s, exp, step, params, outputs):
     """A good run of `step` (collect's `outputs`) -> the step's outputs, or None: a DAgger run still short of what the recipe
-    takes runs once more (`recovery.fill`). `s`: the step's state; what each round got is kept in its `rounds`."""
-    fill = exp.recovery.fill if step == "dagger" else None
-    if not fill or "asked" not in params:     # none of it: the run was started before the experiment asked for it
+    takes runs once more (`recovery.fill`). Under `recovery.quota: recipe` the outputs say per phase what was asked, what came and
+    why it is short (`asked`). `s`: the step's state; with fill, what each round got is kept in its `rounds`."""
+    if "asked" not in params:                   # not asked for, or the run was started before the experiment asked for it
         return outputs
-    asked, before = params["asked"], s.get("rounds", [])
-    s["rounds"] = rounds = [*before, outputs]
-    was, got, why = totals(before), totals(rounds), None
-    if any(got[p] < n for p, n in asked.items()):
-        if not any(outputs["got"].get(p) for p, n in asked.items() if was[p] < n):     # short when the round started
-            why = "nothing new in a round"
-        elif len(rounds) >= fill.max_rounds:
-            why = "max_rounds"
-        else:
-            return None
-    errors = {name if r == 1 else f"round {r}: {name}": e for r, o in enumerate(rounds, 1) for name, e in o["errors"].items()}
-    return dict(episodes=sum(o["episodes"] for o in rounds), errors=errors, got=dict(got), rounds=len(rounds), short=why)
+    asked, rounds, why = params["asked"], [outputs], "not filled"
+    if fill := exp.recovery.fill if step == "dagger" else None:
+        before = s.get("rounds", [])
+        s["rounds"] = rounds = [*before, outputs]
+        was, got = totals(before), totals(rounds)
+        if any(got[p] < n for p, n in asked.items()):
+            if not any(outputs["got"].get(p) for p, n in asked.items() if was[p] < n):     # short when the round started
+                why = "nothing new in a round"
+            elif len(rounds) >= fill.max_rounds:
+                why = "max_rounds"
+            else:
+                return None
+    got = totals(rounds)
+    return dict(episodes=sum(o["episodes"] for o in rounds),
+                errors={name if r == 1 else f"round {r}: {name}": e for r, o in enumerate(rounds, 1) for name, e in o["errors"].items()},
+                asked=[dict(source=params["source"], phase=p, asked=n, got=got[p], short=why if got[p] < n else None)
+                       for p, n in asked.items() if n],
+                **({"rounds": len(rounds)} if fill else {}))
 
 
 # ------------------------------------------------------------------ summary.json

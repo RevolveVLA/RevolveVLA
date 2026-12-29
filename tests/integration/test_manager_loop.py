@@ -252,13 +252,18 @@ def dagger_runs(name, k=1):
     return out
 
 
+def rows(outputs):
+    return [(r["phase"], r["asked"], r["got"], r["short"]) for r in outputs["asked"]]
+
+
 def test_rounds_fill_what_is_short_and_the_recipe_takes_them_all(monkeypatch, cleanup):
     name = "mt_fill"
     st = fill_run(name, dict(rates={"grasp": 4}), {"grasp": 10}, monkeypatch, cleanup)
     assert st["status"] == "done", log_of(name)[-3000:]
     dagger = st["turns"][1]["steps"]["dagger"]
     assert [r["got"] for r in dagger["rounds"]] == [{"grasp": 4}, {"grasp": 4}, {"grasp": 2}]
-    assert (dagger["outputs"]["episodes"], dagger["outputs"]["rounds"], dagger["outputs"]["short"]) == (10, 3, None)
+    assert (dagger["outputs"]["episodes"], dagger["outputs"]["rounds"]) == (10, 3)
+    assert rows(dagger["outputs"]) == [("grasp", 10, 10, None)]
     runs = dagger_runs(name)
     assert [(out, q["grasp"]) for out, q, _ in runs] == [("recovery_dagger", 10), ("recovery_dagger_r2", 6), ("recovery_dagger_r3", 2)]
     assert [pool for *_, pool in runs] == [[700, 709], [730, 739], [760, 769]]
@@ -268,13 +273,18 @@ def test_rounds_fill_what_is_short_and_the_recipe_takes_them_all(monkeypatch, cl
         ("live", 0), ("recovery_dagger_r2", 0), ("recovery_dagger_r3", 0)]
 
 
-def test_a_phase_never_reached_stops_the_rounds_and_each_round_has_its_own_retry(monkeypatch, cleanup):
+def test_a_phase_never_reached_stops_the_rounds_and_each_round_has_its_own_retry(monkeypatch, capsys, cleanup):
     name = "mt_never"
     st = fill_run(name, dict(rates={"approach": 4}, fail={"t1/dagger": 1}), {"approach": 4, "grasp": 10}, monkeypatch, cleanup)
     assert st["status"] == "done", log_of(name)[-3000:]
     dagger = st["turns"][1]["steps"]["dagger"]
     assert [r["got"] for r in dagger["rounds"]] == [{"approach": 4}, {}]             # approach full: no takeover there, grasp none
-    assert dagger["outputs"]["short"] == "nothing new in a round" and dagger["outputs"]["got"] == {"approach": 4}
+    assert rows(dagger["outputs"]) == [("approach", 4, 4, None), ("grasp", 10, 0, "nothing new in a round")]
+    summary = json.loads((REPO / "runs" / name / "summary.json").read_text())
+    assert summary["turns"][1]["recovery"]["dagger"]["asked"] == dagger["outputs"]["asked"]
+    capsys.readouterr()
+    cli.status(name)
+    assert "dagger grasp: 0 of 10 asked, short: nothing new in a round" in capsys.readouterr().out
     assert [a["state"] for a in dagger["attempts"]] == ["failed", "succeeded", "failed", "succeeded"]      # one retry per round
     assert dagger_runs(name)[1][1] == {"approach": 0, "grasp": 10, "open": 0}
 
@@ -296,6 +306,7 @@ def test_killed_in_round_2_and_resumed_round_1_is_not_run_again(monkeypatch, cle
     st = wait(lambda s: s["status"] == "done", name)
     dagger = st["turns"][1]["steps"]["dagger"]
     assert [r["got"] for r in dagger["rounds"]] == [{"grasp": 4}, {"grasp": 4}, {"grasp": 2}] and dagger["outputs"]["episodes"] == 10
+    assert rows(dagger["outputs"]) == [("grasp", 10, 10, None)]
     assert [a["state"] for a in dagger["attempts"]] == ["succeeded", "stopped", "succeeded", "succeeded"]
     assert [c["part"] for c in calls(name) if c["step"] == "dagger"] == [
         "live", "recovery_dagger_r2", "recovery_dagger_r2", "recovery_dagger_r3"]

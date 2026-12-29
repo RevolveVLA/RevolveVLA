@@ -436,11 +436,12 @@ def test_a_resume_between_two_rounds_launches_the_next_one_only(manager, monkeyp
         launched.append((n, params["round"]))
         st["attempts"].append(dict(n=n, state="running" if not launched[:-1] else "succeeded", params=params))
         return st["attempts"][-1]
-    monkeypatch.setattr(L.P, "step_params", lambda state, *a: dict(asked={"grasp": 10}, round=len(s["rounds"]) + 1))
+    monkeypatch.setattr(L.P, "step_params",
+                        lambda state, *a: dict(source="dagger", asked={"grasp": 10}, round=len(s["rounds"]) + 1))
     monkeypatch.setattr(manager, "launch", launch)
     monkeypatch.setattr(manager, "needs_gpu", lambda step: False)
     monkeypatch.setattr(manager, "watch", lambda att, step: att.update(state="failed" if len(launched) == 1 else "succeeded"))
     monkeypatch.setattr(L.P, "collect", lambda step, params: (dict(episodes=6, errors={}, got={"grasp": 6}), None))
     manager.run_step(1, "dagger")
     assert launched == [(2, 2), (3, 2)] and s["state"] == "done"                  # round 2 once failed, once good
-    assert s["outputs"]["episodes"] == 10 and s["outputs"]["rounds"] == 2
+    assert s["outputs"]["episodes"] == 10 and s["outputs"]["rounds"] == 2 and s["outputs"]["asked"][0]["got"] == 10

@@ -246,3 +246,16 @@ def test_a_hand_that_got_free_sideways_finishes_the_retreat():
     assert abs(back() - 0.0445) < 1e-3 and len(plays) == 2
     at[:3], plays[:] = 0.0, []
     assert abs(back(enough=correct.MIN_BACKOFF_M) - 0.06) < 1e-3 and len(plays) == 3
+
+
+def test_the_back_off_is_measured_from_where_the_hand_is_held_not_from_a_swing():
+    """An arm that hit something swings by 1 cm and more: a start read at one end of it made 0.06 m look like 0.044."""
+    t, moved = [B.SWING_S / 4], [0.0]                                    # the swing's far end on the retreat's side
+    swing = lambda: 0.0 if moved[0] else 0.016 * math.sin(2 * math.pi * t[0] / B.SWING_S)
+    hand = lambda: np.array([0.0, 0.0, -moved[0] - swing(), 1.0])
+    io = SimpleNamespace(joints=lambda: {"a": 0.0}, base=lambda: (np.eye(4), None), current=lambda c: np.zeros(1),
+                         play=lambda channel, path: moved.__setitem__(0, 0.06), wait=lambda s: t.__setitem__(0, t[0] + s),
+                         point=lambda frame, base: hand())
+    planner = SimpleNamespace(tcp_pose=lambda q: np.eye(4), joints_at=lambda seed, T: seed + 0.001)
+    back = B.BackOff(io, planner, SimpleNamespace(current=lambda: []), {"arm_joints": ["a"]}, {"tcp": "tcp", "base": "base"}, 0.06)
+    assert abs(back.run() - 0.06) < 0.002

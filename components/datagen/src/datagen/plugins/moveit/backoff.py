@@ -13,6 +13,7 @@ MAX_JOINT_STEP = 0.1        # [rad] between two of them: an IK branch jump ends 
 STREAM_STEP = 0.05          # [rad]: the most a 30 Hz step of the streamed line moves a joint
 MIN_S = 1.0                 # the shortest a line is streamed over
 TRIES = 3
+SWING_S = 0.5               # an arm stopped by a contact swings about its held pose for a second or more, a period is about this
 
 
 def line(ik, q, T, direction, distance: float) -> list:
@@ -97,6 +98,14 @@ class BackOff:
         """The TCP in the world."""
         return (self.io.base()[0] @ self.io.point(self.frames["tcp"], self.frames["base"]))[:3]
 
+    def held_at(self) -> np.ndarray:
+        """Where the hand is held: the TCP averaged over SWING_S, not one moment of a swing."""
+        seen = [self.tcp()]
+        for _ in range(round(SWING_S / 0.02)):
+            self.io.wait(0.02)
+            seen.append(self.tcp())
+        return np.mean(seen, axis=0)
+
     def away(self, touching, default) -> np.ndarray:
         """The unit direction (base frame) from the touched points to the links touching them."""
         T_inv = np.linalg.inv(self.io.base()[0])
@@ -111,7 +120,7 @@ class BackOff:
 
     def run(self, mark=lambda what, **kw: None) -> float:
         """-> how far the TCP got back from where it was, along the retreat (the approach axis it had) [m]."""
-        start, retreat = self.tcp(), None
+        start, retreat = self.held_at(), None
         moved = lambda: float((self.tcp() - start) @ retreat)
         for attempt in range(TRIES):
             joints = self.io.joints()

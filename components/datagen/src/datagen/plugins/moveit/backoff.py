@@ -145,4 +145,4 @@ class BackOff:
                  still_touching=sorted({c[1] for c in self.touches.current()}))
             if not self.touches.current() and moved() >= self.enough:
                 break
-        return moved()
+        return round(moved(), 4) + 0.0          # never -0.0

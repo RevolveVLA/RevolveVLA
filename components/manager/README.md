@@ -24,6 +24,8 @@ eval:
 recovery:                        # both optional
   phases: specs/recovery/fridge_smolvla_phases.yaml    # phase-wise, on the failures of the previous checkpoint's evaluation
   dagger: specs/recovery/fridge_smolvla_dagger.yaml    # the previous checkpoint rolled out under the recorder
+  quota: specs                                         # per phase, what the two record: their own quota | recipe (below)
+  fill: {max_rounds: 3}                                # DAgger runs again while short; needs quota: recipe (below; default: once)
 recipe: specs/recipes/fridge_loop.yaml                 # the data of each round; needs a `train` split
 training: {mode: finetune_last, steps: 2000, batch_size: 16, backend: gpu_machine, settings: {scratch: ~/revolve_scratch}}
 stop:                            # optional; default: every held-out rollout passes on its first try
@@ -32,6 +34,21 @@ stop:                            # optional; default: every held-out rollout pas
     - {metric: heldout.success_rate, plateau: {patience: 1, min_delta: 0.05}}     # no gain of more than min_delta for `patience` turns
 stall_timeout_s: 1800
 ```
+
+**Recovery quotas.** With `recovery.quota: recipe` the amounts are written once, in the recipe: the `take` of its `recovery`
+sources of a kind (two add up) becomes the quota of that kind's spec (`phases.quota`, `live.quota`), 0 for a phase of the task it
+does not list. A `take` that is `all` or one number (for the whole source, or for a phase) leaves the spec's own quota. It needs
+`unit: episodes` and a source of each kind that has a recovery spec. With `specs` (default) `./revolve validate` and `run` warn where
+the recipe takes more of a phase than the spec's quota records.
+
+**Filling what is short.** With `recovery.fill: {max_rounds: n}` the `dagger` step counts, per phase, the passed episodes its run
+recorded against what the recipe takes, and runs again for the missing ones, up to `n` runs a turn. An extra round (`r` >= 2) is
+`turn_k/recovery_dagger_r<r>`: the same `kind: sampled` sets of the evaluation on new scenes (seeds above every eval set and
+training split; `sobol` / `lhs` sets are drawn `random`, as their points repeat from pool to pool). It stops early when a round
+added nothing to any phase that was short: a full phase gets no takeover, so a policy that always fails there never reaches the
+next one. The recipe reads all rounds; a resume never runs a finished one again. Phase-wise recovery is bounded by the failures
+there are and is not repeated. It needs `quota: recipe`, a `dagger` spec, a number per phase in the recipe and a `kind: sampled`
+set the DAgger spec mines.
 
 `training` is what `./revolve train` takes (`mode`, `base`, `steps`, `batch_size`, `backend`, `settings`, `save_every`). The loop
 supplies the dataset, `--prev` (the previous checkpoint) and `--val-dataset` (the round's `val` split, when it has one). Turn 0 has
@@ -63,7 +80,7 @@ selection (no item under a held-out set or from one of its scenes) that stops th
 | Output | Where it lands | Read by |
 |---|---|---|
 | Loop state | `runs/<exp>/state.json`, written before each step starts | the manager, when it resumes |
-| Summary | `runs/<exp>/summary.json`: per turn the step states, held-out and mined results and success rates, the recovery's episodes and the jobs it could not run (they do not stop the loop), dataset size, final loss; the stop reason | you |
+| Summary | `runs/<exp>/summary.json`: per turn the step states, held-out and mined results and success rates, the recovery's episodes and the jobs it could not run (they do not stop the loop); with `recovery.quota: recipe`, `asked`: per source and phase the episodes asked and recorded, and why they are short (`max_rounds`, `nothing new in a round`, `not filled`; also in `status`); dataset size, final loss; the stop reason | you |
 | Turn data | `runs/<exp>/datagen/`, `turn_<k>/{specs,recovery_phases,recovery_dagger,recipe,dataset,dataset_val,ckpt,eval}/` | the next step |
 | Step records | `runs/<exp>/turn_<k>/steps/<step>_a<n>/`: `job.json`, `status.json`, `result.json`, `stdout.log`, `wrapper.log` | you |
 | Log, pid | `runs/<exp>/manager.log`, `manager.pid` | you |
@@ -96,7 +113,7 @@ An error of the manager itself ends the run as `failed` with the error and leave
 ## Test
 
 ```
-./revolve test manager        # unit tests (tests/) and the loop against stub steps (tests/integration/, about 1.5 min)
+./revolve test manager        # unit tests (tests/) and the loop against stub steps (tests/integration/, about 2.5 min)
 ```
 
 No Docker, GPU or simulator: a stub `./revolve` (`tests/integration/stub_revolve.py`, given as the manager's `entrypoint` by the test, scripted by `REVOLVE_STUB=<script.json>`) writes the files the

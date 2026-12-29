@@ -6,7 +6,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / "components" / "manager" / "src")]
-from manager import check  # noqa: E402
+from manager import bind, check  # noqa: E402
 
 from revolve_common import specs  # noqa: E402
 
@@ -48,3 +48,19 @@ def test_every_component_is_asked(tmp_path):
     phases = edited(tmp_path, EXP.recovery.phases, lambda d: d.update(colour="red"))
     errs = check.bound(EXP.model_copy(update={"recipe": recipe, "recovery": specs.Recovery(phases=phases, dagger=EXP.recovery.dagger)}))
     assert sorted(e.split(":")[0] for e in errs) == ["recipe", "recovery.phases"]
+
+
+def fill_experiment(tmp_path, **sampled):
+    """The example with `recovery.fill`, its eval spec given a mined `kind: sampled` set."""
+    ev = edited(tmp_path, EXP.eval.spec, lambda d: d["sets"].update(
+        scenes={**dict(kind="sampled", count=5, sampler={"strategy": "sobol"},
+                       pool={"initial": [700, 709], "replacement": [710, 729]}), **sampled}))
+    rec = specs.Recovery(phases=EXP.recovery.phases, dagger=EXP.recovery.dagger, quota="recipe", fill=specs.Fill(max_rounds=3))
+    return EXP.model_copy(update={"eval": specs.EvalRef(spec=ev, heldout=["heldout"]), "recovery": rec})
+
+
+def test_the_specs_of_an_extra_round_are_checked_too(tmp_path, monkeypatch):
+    e = fill_experiment(tmp_path)
+    assert check.bound(e) == []
+    monkeypatch.setattr(bind, "dagger_eval", lambda exp, paths, k, r: {**bind.evaluate(exp, paths, k - 1), "sets": {}})
+    assert [x.split(":")[0] for x in check.bound(e)] == ["recovery.dagger"]

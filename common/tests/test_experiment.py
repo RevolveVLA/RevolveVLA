@@ -152,3 +152,109 @@ def test_bad_stop(exp, stop, needle):
     with pytest.raises(specs.SpecError) as e:
         load(exp)
     assert needle in str(e.value)
+
+
+# ------------------------------------------------------------------ recovery.quota: the recipe's amounts or the recovery specs'
+def recipe(exp, tmp_path, fn):
+    """The experiment on a copy of the repo's loop recipe, changed by `fn`."""
+    d = yaml.safe_load((REPO / "specs" / "recipes" / "fridge_loop.yaml").read_text())
+    fn(d)
+    p = tmp_path / "recipe.yaml"
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+    return edit(exp, lambda x: x.update(recipe=str(p)))
+
+
+def from_recipe(exp):
+    return edit(exp, lambda d: d["recovery"].update(quota="recipe"))
+
+
+def quotas(e):
+    phases = specs.task_phases(REPO, "open_fridge_door")
+    return {k: specs.amounts(e, REPO, k).quota(phases) for k in e.recovery.named}
+
+
+def test_quotas_are_the_recovery_specs_own_unless_asked_and_the_recipe_asking_for_more_is_warned_about(exp):
+    e = load(exp)
+    assert e.recovery.quota == "specs" and sorted(e.refs) == ["datagen", "eval.spec", "recipe", "recovery.dagger", "recovery.phases"]
+    assert specs.quota_warnings(e, REPO) == [
+        "recovery.dagger: the recipe takes 15 `open` episodes of dagger, specs/recovery/fridge_smolvla_dagger.yaml live.quota "
+        "records at most 10"]
+
+
+def test_the_recipes_amounts_as_quotas(exp):
+    e = load(from_recipe(exp))
+    assert quotas(e) == {"phases": {"approach": 10, "grasp": 10, "open": 0}, "dagger": {"approach": 5, "grasp": 10, "open": 15}}
+    assert specs.quota_warnings(e, REPO) == []
+
+
+@pytest.mark.parametrize("take, quota", [
+    ("all", None), (20, None),                                                  # not per phase: the spec's own stays
+    ({"grasp": "all", "open": 3}, {"approach": 0, "grasp": 10, "open": 3}),     # `all` of a phase: the spec's own of it
+])
+def test_an_amount_that_is_not_a_number_per_phase_keeps_the_specs_quota(exp, tmp_path, take, quota):
+    e = load(from_recipe(recipe(exp, tmp_path, lambda d: d["take"].update(dagger=take))))
+    assert quotas(e)["dagger"] == quota
+
+
+def test_two_sources_of_a_kind_add_up(exp, tmp_path):
+    def two(d):
+        d["sources"]["more"] = dict(d["sources"]["dagger"])
+        d["take"]["more"] = {"approach": 2}
+    e = load(from_recipe(recipe(exp, tmp_path, two)))
+    assert quotas(e)["dagger"] == {"approach": 7, "grasp": 10, "open": 15}
+
+
+@pytest.mark.parametrize("fn, needle", [
+    (lambda d: d.update(unit="frames"), "recipe: unit: frames"),
+    (lambda d: (d["sources"].pop("dagger"), d["take"].pop("dagger")), "recipe: sources: no `recovery` source of `kind: dagger`"),
+    (lambda d: d["take"]["dagger"].update(opne=1), "recipe: take.dagger.opne: not a phase of task open_fridge_door"),
+])
+def test_a_recipe_the_quota_cannot_come_from_is_refused(exp, tmp_path, fn, needle):
+    recipe(exp, tmp_path, fn)
+    load(exp)                                                       # fine while the recovery specs have their own quota
+    from_recipe(exp)
+    with pytest.raises(specs.SpecError) as e:
+        load(exp)
+    assert needle in str(e.value)
+
+
+# ------------------------------------------------------------------ recovery.fill
+def sampled_eval(exp, tmp_path):
+    """The experiment on a copy of its eval spec with a mined `kind: sampled` set, `scenes`."""
+    d = yaml.safe_load((REPO / "specs" / "eval" / "fridge_smolvla_v2.yaml").read_text())
+    d["sets"]["scenes"] = dict(kind="sampled", count=5, sampler={"strategy": "sobol"}, pool={"initial": [700, 709]})
+    p = tmp_path / "eval.yaml"
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+    return edit(exp, lambda x: x["eval"].update(spec=str(p)))
+
+
+def fill(exp, **over):
+    return edit(exp, lambda d: d["recovery"].update({"quota": "recipe", "fill": {"max_rounds": 3}, **over}))
+
+
+def test_fill(exp, tmp_path):
+    e = load(fill(sampled_eval(exp, tmp_path)))
+    assert e.recovery.fill.max_rounds == 3 and specs.fill_sets(e, REPO) == ["scenes"]
+    assert sorted(e.refs) == ["datagen", "eval.spec", "recipe", "recovery.dagger", "recovery.phases"]
+
+
+@pytest.mark.parametrize("over, needle", [
+    ({"quota": "specs"}, "recovery.fill: needs `recovery.quota: recipe`"),
+    ({"dagger": None, "phases": None}, "recovery.fill: needs `recovery.quota: recipe` and a `recovery.dagger` spec"),
+    ({"fill": {"max_rounds": 0}}, "recovery.fill.max_rounds"),
+])
+def test_bad_fill(exp, tmp_path, over, needle):
+    fill(sampled_eval(exp, tmp_path), **over)
+    with pytest.raises(specs.SpecError) as e:
+        load(exp)
+    assert needle in str(e.value)
+
+
+def test_fill_needs_a_sampled_mined_set_and_a_number_per_phase(exp, tmp_path):
+    fill(exp)                                                   # the repo's eval spec mines training starts only
+    with pytest.raises(specs.SpecError, match="recovery.fill: .* has no `kind: sampled` set that .* mines"):
+        load(exp)
+    sampled_eval(exp, tmp_path)
+    recipe(exp, tmp_path, lambda d: d["take"].update(dagger="all"))
+    with pytest.raises(specs.SpecError, match="recovery.fill: the recipe takes no number per phase"):
+        load(exp)

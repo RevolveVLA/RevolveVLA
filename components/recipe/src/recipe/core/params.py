@@ -17,6 +17,15 @@ class Params:
             _fail(self.at, f"missing key {key!r}")
         return resolve(root, _str(self.params[key], f"{self.at}.{key}"))
 
+    def paths(self, key: str, root) -> list[str]:
+        """`key`: a path or a non-empty list of them."""
+        v = self.params.get(key)
+        if not isinstance(v, list):
+            return [self.path(key, root)]
+        if not v:
+            _fail(f"{self.at}.{key}", "expected a path or a non-empty list of them")
+        return [resolve(root, _str(x, f"{self.at}.{key}[{i}]")) for i, x in enumerate(v)]
+
     def choice(self, key: str, choices: Sequence[str], default: str | None):
         v = self.params.get(key, default)
         if v != default and v not in choices:

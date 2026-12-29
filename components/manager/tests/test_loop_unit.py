@@ -421,3 +421,27 @@ def test_a_resume_forgets_the_earlier_stop(manager, monkeypatch):
     monkeypatch.setattr(L.P, "next_action", lambda st, e: seen.append((st["stop_reason"], "stop_condition" in st)) or ("stop", "failed"))
     manager.run()
     assert seen == [(None, False)]
+
+
+def test_a_resume_between_two_rounds_launches_the_next_one_only(manager, monkeypatch):
+    """The manager died after a round was saved: that round is not run again, and its failure does not count against the next."""
+    manager.e = manager.e.model_copy(update={"recovery": manager.e.recovery.model_copy(update={"fill": specs.Fill(max_rounds=3)})})
+    manager.state["turns"].append(P.new_turn(1))
+    s = manager.state["turns"][1]["steps"]["dagger"]
+    s.update(state="running", rounds=[dict(episodes=4, errors={}, got={"grasp": 4})],
+             attempts=[dict(n=0, state="failed", params={}), dict(n=1, state="succeeded", params={})])
+    launched = []
+
+    def launch(k, step, n, params, st):
+        launched.append((n, params["round"]))
+        st["attempts"].append(dict(n=n, state="running" if not launched[:-1] else "succeeded", params=params))
+        return st["attempts"][-1]
+    monkeypatch.setattr(L.P, "step_params",
+                        lambda state, *a: dict(source="dagger", asked={"grasp": 10}, round=len(s["rounds"]) + 1))
+    monkeypatch.setattr(manager, "launch", launch)
+    monkeypatch.setattr(manager, "needs_gpu", lambda step: False)
+    monkeypatch.setattr(manager, "watch", lambda att, step: att.update(state="failed" if len(launched) == 1 else "succeeded"))
+    monkeypatch.setattr(L.P, "collect", lambda step, params: (dict(episodes=6, errors={}, got={"grasp": 6}), None))
+    manager.run_step(1, "dagger")
+    assert launched == [(2, 2), (3, 2)] and s["state"] == "done"                  # round 2 once failed, once good
+    assert s["outputs"]["episodes"] == 10 and s["outputs"]["rounds"] == 2 and s["outputs"]["asked"][0]["got"] == 10

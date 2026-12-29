@@ -9,6 +9,8 @@ $REVOLVE_STUB=<script.json>:
   hang                {"t0/train": 1}: the first N attempts print once, then hang (until the manager cancels them)
   passed              {"<turn>": n}: first-try passes of the held-out evaluation's 10 rollouts (default 0)
   leak                {"<turn>": true}: that turn's selection holds an item of a held-out scene
+  rates               {phase: n}: each DAgger run records min(n, the spec's live.quota) passed episodes of the phase, and the
+                      recipe command runs the real recipe on the DAgger source
 Every call is appended to runs/<exp>/stub_calls.jsonl (step, turn, attempt).
 """
 from __future__ import annotations
@@ -82,20 +84,55 @@ def datagen(args):
     return call("datagen", out, "all", work)
 
 
+def takeovers(spec, out, rates):
+    """A live run's manifest and episode files: per phase min(rate, quota) passed takeovers, on the scenes of the eval spec's sampled set."""
+    doc = yaml.safe_load(Path(spec).read_text())
+    seed = yaml.safe_load((REPO / doc["from"]["eval"]).read_text())["sets"]["scenes"]["pool"]["initial"][0]
+    episodes = []
+    for phase, rate in rates.items():
+        for _ in range(min(rate, doc["live"]["quota"].get(phase, 0))):
+            scene = out / "live" / "scenes" / f"scene_{seed + len(episodes)}"
+            (scene / "episode_0_bag").mkdir(parents=True, exist_ok=True)
+            J.write_json(scene / "episode_0.json", dict(passed=True, duration_s=10.0))
+            episodes.append(dict(episode=0, passed=True, result=str(scene.relative_to(out) / "episode_0.json"),
+                                 bag=str(scene.relative_to(out) / "episode_0_bag"),
+                                 recovery=dict(kind="dagger", phase=phase, segment=[2.0, 8.0], from_rollout=dict(
+                                     scene=str((scene / "scene.yaml").relative_to(REPO)), set="scenes"))))
+    J.write_json(out / "manifest.json", dict(episodes=episodes))
+
+
 def recover(args):
     spec, stage = args[0], args[1]
     if stage == "collect":
         return 0
     out = spec_out(spec)
-    return call("recover" if stage == "run" else "dagger", out, stage,
-                lambda script, turn: J.write_json(out / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=True),
-                                                                                       dict(passed=False)])))
+
+    def work(script, turn):
+        if stage == "live" and "rates" in script:
+            return takeovers(spec, out, script["rates"])
+        J.write_json(out / "manifest.json", dict(episodes=[dict(passed=True), dict(passed=True), dict(passed=False)]))
+    part = out.name if out.name.startswith("recovery_dagger_r") else stage      # each round is a run of its own
+    return call("recover" if stage == "run" else "dagger", out, part, work)
+
+
+def dagger_selection(spec):
+    """The real recipe on the bound spec's DAgger source (the stub's other runs hold no episodes)."""
+    sys.path[:0] = [str(REPO / "components" / c / "src") for c in ("recipe", "datagen")]
+    from recipe import cli
+    doc = yaml.safe_load(Path(spec).read_text())
+    only = Path(spec).with_name("recipe_dagger.yaml")
+    only.write_text(yaml.safe_dump({**doc, "sources": {"dagger": doc["sources"]["dagger"]},
+                                    "take": {"dagger": doc["take"]["dagger"]}, "exclude": []}))
+    if cli.main([str(only), "materialise"], root=REPO):
+        raise SystemExit("stub: the recipe failed")
 
 
 def recipe(args):
     out = spec_out(args[0])
 
     def work(script, k):
+        if "rates" in script:
+            return dagger_selection(args[0])
         item = lambda d: dict(kind="phase", episode_dir=str(d), result=str(d / "episode_0.json"), bag=str(d / "bag"),   # noqa: E731
                               scene=str(d / "scene.yaml"), config_seed=int(d.name[6:]), passed=True, segment=None)
         run = out.parents[1]

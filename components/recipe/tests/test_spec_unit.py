@@ -64,3 +64,9 @@ def test_hash_ignores_out_only():
 def test_unreadable_yaml(tmp_path):
     with pytest.raises(SpecError, match="cannot read"):
         S.load(tmp_path / "missing.yaml")
+
+
+def test_the_hash_of_a_run_given_as_a_path_is_as_before_and_a_list_has_its_own():
+    one, two = parse(sources__rec__run="r"), parse(sources__rec__run=["r", "r2"])
+    assert one.hash == parse().hash != two.hash
+    assert parse().hash == "f5cf37dafb0ee209"                      # computed before `run` took a list

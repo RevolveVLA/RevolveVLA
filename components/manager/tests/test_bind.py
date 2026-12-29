@@ -61,3 +61,14 @@ def test_the_evaluation_is_the_loops_not_a_coupled_one(paths):
     assert "recovery" not in d and d["ckpt"] == {"source": "local", "path": "runs/manager_tests/bind/turn_2/ckpt"}
     assert bind.load(EXP.eval.spec)["ckpt"]["path"] != d["ckpt"]["path"]            # the template is not touched
     assert bind.mined_sets(EXP) == ["train"] and bind.reads_rollouts(EXP)
+
+
+def test_quota_recipe_binds_the_recipes_amounts(paths):
+    """The recipe takes 10 / 10 of the phase-wise recovery and 5 / 10 / 15 of DAgger (the specs' own: 10 / 10 / 0 and 10 / 10 / 10)."""
+    from recovery.core.spec import load as load_recovery
+    e = EXP.model_copy(update={"recovery": EXP.recovery.model_copy(update={"quota": "recipe"})})
+    ph = load_recovery(write(paths.turn(1) / "specs" / "phases.yaml", bind.phases(e, paths, 1)))
+    dg = load_recovery(write(paths.turn(1) / "specs" / "dagger.yaml", bind.dagger(e, paths, 1)))
+    assert ph.phases.quota == {"approach": 10, "grasp": 10, "open": 0}
+    assert dg.live.params["quota"] == {"approach": 5, "grasp": 10, "open": 15}
+    assert bind.dagger(EXP, paths, 1)["live"]["quota"] == {"approach": 10, "grasp": 10, "open": 10}        # default: as written

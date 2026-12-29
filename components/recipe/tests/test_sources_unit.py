@@ -1,6 +1,7 @@
 """plugins/sources/*: the datagen manifest, the evaluation run and the recovery run read into items (tests/data)."""
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -139,3 +140,19 @@ def test_rollouts_leave_out_passes_made_under_relaxed_rules(root):
     result.write_text(json.dumps({**json.loads(result.read_text()), "rules": {"budget_s": 90}}))
     read = source(root, "rollouts", run="eval").read()
     assert read.skipped["relaxed"] == 1 and first.result not in [i.result for i in read.items] and len(read.items) == 2
+
+
+def test_a_recovery_source_over_several_runs(root):
+    second = root / "recovery_r2"
+    shutil.copytree(root / "recovery", second)
+    one = source(root, "recovery", run="recovery", kind="dagger").read()
+    both = source(root, "recovery", run=["recovery", "recovery_r2"], kind="dagger").read()
+    assert len(both.items) == 2 * len(one.items) and dict(both.skipped) == {k: 2 * n for k, n in one.skipped.items()}
+    assert [i.bag for i in both.items[:len(one.items)]] == [i.bag for i in one.items]
+    assert all(i.bag.startswith(str(second)) for i in both.items[len(one.items):])
+
+
+@pytest.mark.parametrize("run", [[], [1]])
+def test_a_bad_list_of_runs_is_refused(root, run):
+    with pytest.raises(SpecError, match=r"sources\.s\.run"):
+        source(root, "recovery", run=run)

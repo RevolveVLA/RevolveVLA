@@ -6,7 +6,8 @@
   resume   the same on an existing runs/<exp>/state.json (done steps are kept, running ones re-attached);
            accept_spec_change: the yaml (or a spec it names) was edited since the run started (the manager refuses that otherwise):
            its new hash goes into state.json, the old one into spec_changes; done steps are not redone
-  status   per turn the steps, the held-out and mined success rates + the running step's live progress (training step / loss)
+  status   per turn the steps, the held-out and mined success rates + the running step's live progress (training step / loss);
+           with `recovery.quota: recipe`, per source and phase the episodes asked and recorded, and why they are short
   stop     kills the manager, cancels the running step; state "stopped"
 """
 from __future__ import annotations
@@ -54,11 +55,14 @@ def manager_pid(paths):
 
 
 def load(arg):
-    """The experiment of `arg`, its bound specs checked by the components' loaders (SystemExit with every problem)."""
+    """The experiment of `arg`, its bound specs checked by the components' loaders (SystemExit with every problem); what it asks of
+    its recovery specs beyond their quota is warned about."""
     spec = spec_of(arg)
     e = specs.load_experiment(spec)
     if errs := check.bound(e):
         raise SystemExit("\n".join([f"{spec}: a component refuses the specs of the loop", *(f"  {x}" for x in errs)]))
+    for w in specs.quota_warnings(e, REPO):
+        print(f"WARN {w}", file=sys.stderr)
     return spec, e
 
 
@@ -174,7 +178,10 @@ def status(arg):
                        f"final loss {tr.get('final_loss', '-')}")
         for n in ("recover", "dagger"):
             if o := s.get(n, {}).get("outputs"):
-                out.append(f"    {n}: {o['episodes']} episodes" + (f", {len(o['errors'])} could not be run" if o.get("errors") else ""))
+                out.append(f"    {n}: {o['episodes']} episodes" + (f" in {o['rounds']} rounds" if o.get("rounds", 1) > 1 else "")
+                           + (f", {len(o['errors'])} could not be run" if o.get("errors") else ""))
+                out += [f"      {r['source']} {r['phase']}: {r['got']} of {r['asked']} asked"
+                        + (f", short: {r['short']}" if r["short"] else "") for r in o.get("asked", [])]
                 out += [f"      {job}: {why}" for job, why in o.get("errors", {}).items()]
         for n in ("eval_heldout", "eval_mined"):
             if s[n]["outputs"]:
@@ -184,7 +191,8 @@ def status(arg):
                 a = x["attempts"][-1]
                 live = P.read(Path(a["job_dir"]) / "status.json") or {}
                 prog = {k: v for k, v in (live.get("progress") or {}).items() if k not in ("losses", "running")}
-                out.append(f"    live {n} (attempt {a['n']}, pid {a['pid']}, {time.time() - a['started_at']:.0f} s): {prog}")
+                rounds = f"round {len(x['rounds']) + 1}, " if x.get("rounds") else ""
+                out.append(f"    live {n} ({rounds}attempt {a['n']}, pid {a['pid']}, {time.time() - a['started_at']:.0f} s): {prog}")
                 if live.get("last_line"):
                     out.append(f"      last line: {live['last_line'][-160:]}")
     print("\n".join(out))

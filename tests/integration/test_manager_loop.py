@@ -1,5 +1,5 @@
 """The manager loop against a stub ./revolve (stub_revolve.py, the manager's `entrypoint`): the manager process, the step processes, their commands, the
-wrapper's status files, stall kill, retry, kill + resume are real; the components' work is scripted. No docker, GPU or simulator. ~1 min."""
+wrapper's status files, stall kill, retry, kill + resume are real; the components' work is scripted. No docker, GPU or simulator. ~2 min."""
 import json
 import os
 import signal

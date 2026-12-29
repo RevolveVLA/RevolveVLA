@@ -113,7 +113,7 @@ An error of the manager itself ends the run as `failed` with the error and leave
 ## Test
 
 ```
-./revolve test manager        # unit tests (tests/) and the loop against stub steps (tests/integration/, about 1.5 min)
+./revolve test manager        # unit tests (tests/) and the loop against stub steps (tests/integration/, about 2.5 min)
 ```
 
 No Docker, GPU or simulator: a stub `./revolve` (`tests/integration/stub_revolve.py`, given as the manager's `entrypoint` by the test, scripted by `REVOLVE_STUB=<script.json>`) writes the files the

@@ -24,6 +24,7 @@ eval:
 recovery:                        # both optional
   phases: specs/recovery/fridge_smolvla_phases.yaml    # phase-wise, on the failures of the previous checkpoint's evaluation
   dagger: specs/recovery/fridge_smolvla_dagger.yaml    # the previous checkpoint rolled out under the recorder
+  quota: specs                                         # per phase, what the two record: their own quota | recipe (below)
 recipe: specs/recipes/fridge_loop.yaml                 # the data of each round; needs a `train` split
 training: {mode: finetune_last, steps: 2000, batch_size: 16, backend: gpu_machine, settings: {scratch: ~/revolve_scratch}}
 stop:                            # optional; default: every held-out rollout passes on its first try
@@ -32,6 +33,12 @@ stop:                            # optional; default: every held-out rollout pas
     - {metric: heldout.success_rate, plateau: {patience: 1, min_delta: 0.05}}     # no gain of more than min_delta for `patience` turns
 stall_timeout_s: 1800
 ```
+
+**Recovery quotas.** With `recovery.quota: recipe` the amounts are written once, in the recipe: the `take` of its `recovery`
+sources of a kind (two add up) becomes the quota of that kind's spec (`phases.quota`, `live.quota`), 0 for a phase of the task it
+does not list. A `take` that is `all` or one number (for the whole source, or for a phase) leaves the spec's own quota. It needs
+`unit: episodes` and a source of each kind that has a recovery spec. With `specs` (default) `./revolve validate` and `run` warn where
+the recipe takes more of a phase than the spec's quota records.
 
 `training` is what `./revolve train` takes (`mode`, `base`, `steps`, `batch_size`, `backend`, `settings`, `save_every`). The loop
 supplies the dataset, `--prev` (the previous checkpoint) and `--val-dataset` (the round's `val` split, when it has one). Turn 0 has

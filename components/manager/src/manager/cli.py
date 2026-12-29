@@ -54,11 +54,14 @@ def manager_pid(paths):
 
 
 def load(arg):
-    """The experiment of `arg`, its bound specs checked by the components' loaders (SystemExit with every problem)."""
+    """The experiment of `arg`, its bound specs checked by the components' loaders (SystemExit with every problem); what it asks of
+    its recovery specs beyond their quota is warned about."""
     spec = spec_of(arg)
     e = specs.load_experiment(spec)
     if errs := check.bound(e):
         raise SystemExit("\n".join([f"{spec}: a component refuses the specs of the loop", *(f"  {x}" for x in errs)]))
+    for w in specs.quota_warnings(e, REPO):
+        print(f"WARN {w}", file=sys.stderr)
     return spec, e
 
 

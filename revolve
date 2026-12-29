@@ -130,6 +130,8 @@ def cmd_validate(a):
                     raise specs.SpecError("\n".join([f"{p}: experiment invalid", *(f"  {x}" for x in errs)]))
                 print(f"OK {p}: experiment {r.name}, max_turns {r.max_turns}, training {r.training.mode} on {r.training.backend}, "
                       f"stop {r.stop.mode} of {len(r.stop.conditions)}")
+                for w in specs.quota_warnings(r, specs.find_root(path).parent):
+                    print(f"WARN {p}: {w}")
             else:
                 print(f"OK {p}: sanity base, checks {', '.join(r)}")
         except specs.SpecError as e:

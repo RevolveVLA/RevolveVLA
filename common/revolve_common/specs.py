@@ -755,9 +755,16 @@ class Training(Strict):
 
 class Recovery(Strict):
     """The recovery specs of a turn: `phases` (a spec with `phases:`, run on the failures of the previous checkpoint's evaluation)
-    and `dagger` (a spec with `live:`, which rolls that checkpoint out under the recorder)."""
+    and `dagger` (a spec with `live:`, which rolls that checkpoint out under the recorder). `quota`: how many episodes per phase
+    they record: their own (`specs`) or what the recipe takes of them (`recipe`)."""
     phases: str | None = None
     dagger: str | None = None
+    quota: Literal["specs", "recipe"] = "specs"
+
+    @property
+    def named(self):
+        """{key: path} of the recovery specs the experiment names."""
+        return {k: v for k, v in (("phases", self.phases), ("dagger", self.dagger)) if v}
 
 
 class EvalRef(Strict):
@@ -783,7 +790,7 @@ class Experiment(Strict):
     def refs(self):
         """{key: path} of the component specs the experiment names."""
         return {"datagen": self.datagen, "eval.spec": self.eval.spec, "recipe": self.recipe,
-                **{f"recovery.{k}": v for k, v in self.recovery if v}}
+                **{f"recovery.{k}": v for k, v in self.recovery.named.items()}}
 
 
 def check_experiment(exp, repo):
@@ -813,7 +820,84 @@ def check_experiment(exp, repo):
                         f"(`interventions`); else `segment: full`")
         if src.get("passed", True) is not True:
             errs.append(f"recipe: source {n!r}: passed {src['passed']!r}, but the dataset converts passed episodes only (`passed: true`)")
+    if exp.recovery.quota == "recipe":
+        errs += check_recipe_quota(exp, repo)
     return errs
+
+
+# ------------------------------------------------------------------ the recovery quota and the recipe's amounts
+RECOVERIES = {"phases": ("phase", "phases"), "dagger": ("dagger", "live")}     # experiment key -> (recipe source `kind`, spec block)
+
+
+@dataclass(frozen=True)
+class Amounts:
+    """What the recipe takes of one recovery and what that recovery's spec records."""
+    sources: tuple[str, ...]                        # the recipe's `recovery` sources of the kind
+    take: dict[str, int | str] | None               # {phase: n | "all"}, two sources added up; None: not per phase
+    own: dict[str, int] | None                      # the recovery spec's quota; None: none (no limit on takeovers)
+    task: str                                       # the recovery spec's
+
+    @property
+    def asked(self) -> dict[str, int]:
+        """The phases the recipe asks a number of."""
+        return {p: n for p, n in (self.take or {}).items() if n != "all"}
+
+    def quota(self, phases) -> dict[str, int] | None:
+        """The quota of `recovery.quota: recipe` over the task's `phases`: the recipe's number, 0 for a phase it does not list,
+        the spec's own for `all`. None: the spec's own quota stays."""
+        if self.take is None or ("all" in self.take.values() and self.own is None):
+            return None
+        return {p: (self.own or {}).get(p, 0) if (n := self.take.get(p, 0)) == "all" else n for p in phases}
+
+
+def amounts(exp, repo, key) -> Amounts:
+    """`recovery.<key>` (phases | dagger) against the experiment's recipe."""
+    kind, block = RECOVERIES[key]
+    recipe, spec = read_yaml(repo / exp.recipe), read_yaml(repo / getattr(exp.recovery, key))
+    names = tuple(n for n, s in (recipe.get("sources") or {}).items() if s.get("plugin") == "recovery" and s.get("kind") == kind)
+    takes = [(recipe.get("take") or {}).get(n) for n in names]
+    take = None
+    if takes and all(isinstance(t, dict) for t in takes):
+        take = {}
+        for p, n in (x for t in takes for x in t.items()):       # a bad number is the recipe loader's to refuse
+            take[p] = take.get(p, 0) + n if isinstance(n, int) and take.get(p) != "all" else "all"
+    return Amounts(names, take, (spec.get(block) or {}).get("quota"), spec.get("task"))
+
+
+def task_phases(repo, task) -> list[str]:
+    return [p["name"] for p in read_yaml(spec_path(repo / "specs", "tasks", task))["phases"]]
+
+
+def check_recipe_quota(exp, repo):
+    """What `recovery.quota: recipe` needs of the recipe -> error lines."""
+    recipe, errs = read_yaml(repo / exp.recipe), []
+    if recipe.get("unit", "episodes") != "episodes":
+        errs.append(f"recipe: unit: {recipe['unit']}, but `recovery.quota: recipe` records episodes (`unit: episodes`)")
+    for key in exp.recovery.named:
+        a = amounts(exp, repo, key)
+        if not a.sources:
+            errs.append(f"recipe: sources: no `recovery` source of `kind: {RECOVERIES[key][0]}`, which `recovery.quota: recipe` "
+                        f"takes the quota of recovery.{key} from")
+        elif a.take:
+            phases = task_phases(repo, a.task)
+            errs += [f"recipe: take.{'+'.join(a.sources)}.{p}: not a phase of task {a.task} (phases: {', '.join(phases)})"
+                     for p in a.take if p not in phases]
+    return errs
+
+
+def quota_warnings(exp, repo) -> list[str]:
+    """`recovery.quota: specs`: the phases the recipe asks more of than the recovery spec records -> lines."""
+    if exp.recovery.quota != "specs" or read_yaml(repo / exp.recipe).get("unit", "episodes") != "episodes":
+        return []
+    out = []
+    for key, path in exp.recovery.named.items():
+        a = amounts(exp, repo, key)
+        if a.own is None:
+            continue
+        out += [f"recovery.{key}: the recipe takes {n} `{p}` episodes of {'+'.join(a.sources)}, "
+                f"{path} {RECOVERIES[key][1]}.quota records at most {a.own.get(p, 0)}"
+                for p, n in a.asked.items() if n > a.own.get(p, 0)]
+    return out
 
 
 # ------------------------------------------------------------------ loader

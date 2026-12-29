@@ -6,6 +6,7 @@ writes them as yaml before the step's commands run. Paths are repo-relative, as 
   evaluate   train = the datagen spec above, ckpt = turn k's checkpoint, out = turn_k/eval; no coupled `recovery:` (the loop's own steps)
   phases     from.eval = turn k-1's evaluation run, out = turn_k/recovery_phases
   dagger     from.eval = turn k-1's evaluation spec (its checkpoint is the policy rolled out), out = turn_k/recovery_dagger
+  (both: `recovery.quota: recipe` puts the recipe's amounts in phases.quota / live.quota)
   recipe     each source's run (manifest) = the loop's, exclude = turn k-1's held-out sets (all of the evaluation's), out = turn_k/recipe
 """
 from __future__ import annotations
@@ -39,14 +40,24 @@ def evaluate(exp, paths, k) -> dict:
     return d
 
 
+def with_quota(d, exp, key) -> dict:
+    """The recovery spec `d`; under `recovery.quota: recipe` its quota is what the recipe takes of it."""
+    if exp.recovery.quota == "recipe":
+        quota = specs.amounts(exp, REPO, key).quota(specs.task_phases(REPO, d["task"]))
+        if quota is not None:
+            block = specs.RECOVERIES[key][1]
+            d[block] = {**d[block], "quota": quota}
+    return d
+
+
 def phases(exp, paths, k) -> dict:
     d = load(exp.recovery.phases)
-    return {**d, "from": {**d["from"], "eval": ref(paths.eval(k - 1))}, "out": ref(paths.phases(k))}
+    return with_quota({**d, "from": {**d["from"], "eval": ref(paths.eval(k - 1))}, "out": ref(paths.phases(k))}, exp, "phases")
 
 
 def dagger(exp, paths, k) -> dict:
     d = load(exp.recovery.dagger)
-    return {**d, "from": {**d["from"], "eval": ref(paths.eval_spec(k - 1))}, "out": ref(paths.dagger(k))}
+    return with_quota({**d, "from": {**d["from"], "eval": ref(paths.eval_spec(k - 1))}, "out": ref(paths.dagger(k))}, exp, "dagger")
 
 
 def recipe(exp, paths, k) -> dict:

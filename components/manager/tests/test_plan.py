@@ -361,3 +361,10 @@ def test_summary(exp, paths):
     assert s["turns"][0]["heldout"]["heldout.success_rate"] == 0.75 and s["turns"][0]["data"]["episodes"] == 4
     assert s["turns"][0]["steps"]["train"] == dict(state="pending", attempts=2, wall_s=8.0, error=None, reason=None)
     assert json.loads((paths.exp / "state.json").read_text())["spec_sha256"] == P.spec_hash(SPEC, exp)
+
+
+def test_dry_run_warns_where_the_recipe_asks_for_more_than_the_specs_record(monkeypatch, capsys):
+    monkeypatch.setattr(cli.check, "bound", lambda e: [])
+    assert cli.dry_run(str(SPEC), 1) == 0
+    out = capsys.readouterr()
+    assert "WARN recovery.dagger: the recipe takes 15 `open` episodes" in out.err and "WARN" not in out.out
